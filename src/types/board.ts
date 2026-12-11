@@ -1,3 +1,5 @@
+import type { AiStudyResult } from './aiStudy';
+
 export type ToolType =
   | 'pen'
   | 'pencil'
@@ -176,6 +178,11 @@ export type ImportedResource =
       videoId: string;
       embedUrl: string;
       originalUrl: string;
+    }
+  | {
+      type: 'ai-study';
+      name: string;
+      result: AiStudyResult;
     };
 
 export const PEN_COLORS = [

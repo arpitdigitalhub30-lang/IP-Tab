@@ -3,6 +3,7 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Download,
   Eraser,
   FileSpreadsheet,
   FileText,
@@ -19,6 +20,7 @@ import {
   Presentation,
   Scissors,
   SendToBack,
+  Sparkles,
   Trash2,
   Upload,
   Volume2,
@@ -30,6 +32,12 @@ import {
 import type { ImportedResource, StrokeItem } from '../types/board';
 import { drawSmoothStroke } from '../utils/canvasRender';
 import { pdfjsLib } from '../utils/fileParsers';
+import {
+  exportStudyResultAsPDF,
+  exportStudyResultAsPNG,
+  renderStudyResultToImage,
+} from '../utils/studyExport';
+import { AiStudyResultView } from './AiStudyResultView';
 
 type ViewerMode = 'scroll' | 'pen' | 'highlighter' | 'eraser' | 'snip';
 
@@ -62,6 +70,7 @@ interface ResourcePanelProps {
   resource: ImportedResource | null;
   onImportFiles: (files: FileList | File[]) => void;
   onLoadYouTubeUrl: (url: string) => void;
+  onOpenAiImport?: () => void;
   onSnipToBoard: (dataUrl: string, width: number, height: number, label: string) => void;
   onToast: (message: string) => void;
   isLoading: boolean;
@@ -78,6 +87,7 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
   resource,
   onImportFiles,
   onLoadYouTubeUrl,
+  onOpenAiImport,
   onSnipToBoard,
   onToast,
   isLoading,
@@ -122,6 +132,11 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
   const [volume, setVolume] = useState<number>(1);
   const [muted, setMuted] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
+
+  // Interactive AI Study Viewer state (synced with export / Add to Board)
+  const [aiCollapsedIds, setAiCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [aiShowAllAnswers, setAiShowAllAnswers] = useState<boolean>(false);
+  const [aiExporting, setAiExporting] = useState<boolean>(false);
 
   // Annotations keyed by page/slide/sheet key
   const [annotationsByKey, setAnnotationsByKey] = useState<Record<string, StrokeItem[]>>({});
@@ -298,6 +313,8 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
     setVideoDuration(0);
     setPlaybackRate(1);
     setYoutubeGestureShield(false);
+    setAiCollapsedIds(new Set());
+    setAiShowAllAnswers(false);
     needsAutoCenterRef.current = true;
     const reset = { scale: 1, x: 16, y: 16 };
     viewRef.current = reset;
@@ -551,13 +568,16 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
       if (isMiddleMouse || isSpacePan) {
         e.preventDefault();
       }
-      // Do not steal pointer capture from interactive buttons inside slides
+      // Do not steal pointer capture from interactive buttons/controls or Mind Map interactive nodes
       const targetEl = e.target as HTMLElement | null;
       if (
         !isMiddleMouse &&
         !isSpacePan &&
         targetEl &&
-        targetEl.closest('button, input, a, select, textarea')
+        (targetEl.closest('button, input, a, select, textarea') ||
+          (resource.type === 'ai-study' &&
+            resource.result.task === 'mindmap' &&
+            Boolean(targetEl.closest('svg'))))
       ) {
         return;
       }
@@ -973,6 +993,38 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
     if (resource.type === 'pdf' && pdfCanvasRef.current) {
       const dataUrl = pdfCanvasRef.current.toDataURL('image/png');
       onSnipToBoard(dataUrl, stageSize.w, stageSize.h, `${resource.name} (p.${pageNum})`);
+      return;
+    }
+    if (resource.type === 'ai-study') {
+      const rendered = renderStudyResultToImage(resource.result, {
+        collapsedIds: aiCollapsedIds,
+        includeMcqAnswers: aiShowAllAnswers,
+      });
+      onSnipToBoard(rendered.dataUrl, rendered.width, rendered.height, resource.result.title);
+    }
+  };
+
+  const handleExportAiStudy = async (format: 'png' | 'pdf') => {
+    if (!resource || resource.type !== 'ai-study') return;
+    setAiExporting(true);
+    try {
+      if (format === 'png') {
+        exportStudyResultAsPNG(resource.result, {
+          collapsedIds: aiCollapsedIds,
+          includeMcqAnswers: aiShowAllAnswers,
+        });
+        onToast('Downloaded study sheet as PNG');
+      } else {
+        exportStudyResultAsPDF(resource.result, {
+          collapsedIds: aiCollapsedIds,
+          includeMcqAnswers: aiShowAllAnswers,
+        });
+        onToast('Downloaded study sheet as PDF');
+      }
+    } catch {
+      onToast(`Failed to export ${format.toUpperCase()}`);
+    } finally {
+      setAiExporting(false);
     }
   };
 
@@ -1078,6 +1130,18 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
       {/* Compact Single-Row Resource Header Bar */}
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5">
         <div className="flex min-w-0 items-center gap-1.5">
+          {onOpenAiImport && (
+            <button
+              type="button"
+              onClick={onOpenAiImport}
+              className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-sky-500 whitespace-nowrap"
+              title="Import file or YouTube link and analyze with AI (Mind Map, Notes, MCQs)"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>AI Study</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -1232,11 +1296,12 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
 
                 {(resource.type === 'image' ||
                   resource.type === 'pdf' ||
-                  resource.type === 'image-deck') && (
+                  resource.type === 'image-deck' ||
+                  resource.type === 'ai-study') && (
                   <button
                     type="button"
                     onClick={handleSendWholeToBoard}
-                    title="Place full page/image onto whiteboard"
+                    title="Place full page, mind map, or study notes onto whiteboard"
                     aria-label="Place on board"
                     className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-200 hover:text-slate-900"
                   >
@@ -1376,14 +1441,27 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
                   Play videos, present slides, pinch-to-zoom, annotate on top, or capture frames &amp; questions onto the blank board.
                 </p>
 
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 text-sm font-semibold text-white transition-colors hover:bg-slate-800"
-                >
-                  <Upload className="h-4 w-4" />
-                  <span>Choose File from Device</span>
-                </button>
+                <div className="mt-4 flex flex-col gap-2">
+                  {onOpenAiImport && (
+                    <button
+                      type="button"
+                      onClick={onOpenAiImport}
+                      className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-sky-500"
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      <span>AI Study Analyzer (Mind Map, Notes, MCQs)</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 text-sm font-semibold text-white transition-colors hover:bg-slate-800"
+                  >
+                    <Upload className="h-4 w-4" />
+                    <span>Choose File from Device</span>
+                  </button>
+                </div>
 
                 {/* Quick Paste YouTube URL inside empty panel */}
                 <form onSubmit={handleYouTubeSubmit} className="mt-3 flex items-center gap-1.5">
@@ -1622,6 +1700,29 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
                         </div>
                       )}
                     </div>
+                  </div>
+                )}
+
+                {/* 7. AI Study Analyzer Output (Interactive Mind Map, Summary, MCQs, One-Liners, Custom) */}
+                {resource.type === 'ai-study' && (
+                  <div
+                    style={{
+                      width: `${Math.round(
+                        resource.result.task === 'mindmap'
+                          ? Math.max(580, panelWidth)
+                          : Math.min(720, Math.max(320, panelWidth))
+                      )}px`,
+                    }}
+                    className="p-4 sm:p-5"
+                  >
+                    <AiStudyResultView
+                      result={resource.result}
+                      collapsedIds={aiCollapsedIds}
+                      onCollapsedIdsChange={setAiCollapsedIds}
+                      showAllMcqAnswers={aiShowAllAnswers}
+                      onToggleShowAllMcqAnswers={setAiShowAllAnswers}
+                      compact
+                    />
                   </div>
                 )}
 
@@ -1867,6 +1968,50 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
               {sheet.name}
             </button>
           ))}
+        </div>
+      )}
+
+      {/* AI Study Output Action Bar (Add to Board, Export PNG/PDF, Generate Something Else) */}
+      {resource?.type === 'ai-study' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleSendWholeToBoard}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+            >
+              <SendToBack className="h-3.5 w-3.5" />
+              <span>Add to Whiteboard</span>
+            </button>
+            <button
+              type="button"
+              disabled={aiExporting}
+              onClick={() => handleExportAiStudy('png')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>PNG</span>
+            </button>
+            <button
+              type="button"
+              disabled={aiExporting}
+              onClick={() => handleExportAiStudy('pdf')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              <span>PDF</span>
+            </button>
+          </div>
+          {onOpenAiImport && (
+            <button
+              type="button"
+              onClick={onOpenAiImport}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-sky-50 px-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-100 whitespace-nowrap"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>AI Import</span>
+            </button>
+          )}
         </div>
       )}
     </div>

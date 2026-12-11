@@ -4,12 +4,14 @@ import { FloatingToolbar } from './components/FloatingToolbar';
 import { RecordingIndicator } from './components/RecordingIndicator';
 import { RecordingModal } from './components/RecordingModal';
 import { ResourcePanel } from './components/ResourcePanel';
+import { StudyImportModal } from './components/StudyImportModal';
 import { WebcamPiP } from './components/WebcamPiP';
 import {
   WhiteboardCanvas,
   type WhiteboardCanvasHandle,
 } from './components/WhiteboardCanvas';
 import { usePWAInstall } from './hooks/usePWAInstall';
+import type { AiStudyResult } from './types/aiStudy';
 import {
   createBlankPage,
   type BoardBackground,
@@ -99,10 +101,11 @@ export default function App() {
   );
   const dividerDraggingRef = useRef<boolean>(false);
 
-  // Resource viewer state
+  // Resource viewer & AI Universal Study Import state
   const [resource, setResource] = useState<ImportedResource | null>(null);
   const [isLoadingResource, setIsLoadingResource] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
 
   // Transient toast message
   const [toast, setToast] = useState<string | null>(null);
@@ -556,6 +559,21 @@ export default function App() {
     [revokeResourceUrls, showToast]
   );
 
+  // Open AI Study Analyzer result interactively inside Split-Screen Resource Panel
+  const handleOpenAiResultInSplitScreen = useCallback(
+    (result: AiStudyResult) => {
+      revokeResourceUrls(resourceRef.current);
+      setResource({
+        type: 'ai-study',
+        name: result.title,
+        result,
+      });
+      setSplitScreen(true);
+      showToast('Opened AI study sheet in Split-Screen — write or highlight over it');
+    },
+    [revokeResourceUrls, showToast]
+  );
+
   // Export notes
   const handleExportPNG = async () => {
     const size = boardRef.current?.getSize() || { width: 1280, height: 720 };
@@ -901,6 +919,7 @@ export default function App() {
                 resource={resource}
                 onImportFiles={handleImportFiles}
                 onLoadYouTubeUrl={handleLoadYouTubeUrl}
+                onOpenAiImport={() => setImportModalOpen(true)}
                 onSnipToBoard={placeImageOnBoard}
                 onToast={showToast}
                 isLoading={isLoadingResource}
@@ -974,7 +993,7 @@ export default function App() {
         onToggleSplitScreen={() => setSplitScreen((s) => !s)}
         rulerVisible={ruler.visible}
         onToggleRuler={handleToggleRuler}
-        onOpenImport={() => globalFileInputRef.current?.click()}
+        onOpenImport={() => setImportModalOpen(true)}
         onExportPNG={handleExportPNG}
         onExportPDF={handleExportPDF}
         isExporting={isExporting}
@@ -1000,6 +1019,20 @@ export default function App() {
             showToast('SanviBoard installed!');
           }
         }}
+      />
+
+      {/* Universal AI Study & Teaching Analyzer Import Modal */}
+      <StudyImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onViewFilesDirectly={handleImportFiles}
+        onLoadYouTubeDirectly={handleLoadYouTubeUrl}
+        onAddImageToBoard={(url, w, h, label) => {
+          placeImageOnBoard(url, w, h, label);
+          setSettings((prev) => ({ ...prev, tool: 'select' }));
+        }}
+        onOpenAiResultInSplitScreen={handleOpenAiResultInSplitScreen}
+        onToast={showToast}
       />
 
       {/* Smart Recording Setup Modal */}
