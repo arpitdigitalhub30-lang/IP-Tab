@@ -1,6 +1,6 @@
 workflows:
   android-apk-workflow:
-    name: Teaching Pad Android APK
+    name: SanviBoard Android APK
     max_build_duration: 60
     instance_type: mac_mini_m2
     environment:

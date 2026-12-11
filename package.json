@@ -1,9 +1,9 @@
 {
-  "name": "teaching-pad",
+  "name": "sanviboard",
   "private": true,
   "version": "1.0.0",
-  "description": "Fast, ultra-responsive interactive flat panel whiteboard for Android, Windows, and Mac.",
-  "author": "Teaching Pad",
+  "description": "SanviBoard — Fast, ultra-responsive interactive flat panel whiteboard for Android, Windows, and Mac.",
+  "author": "Sonu Rajput",
   "type": "module",
   "main": "electron/main.js",
   "scripts": {
@@ -52,8 +52,8 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "build": {
-    "appId": "com.teachingpad.app",
-    "productName": "Teaching Pad",
+    "appId": "com.sanviboard.app",
+    "productName": "SanviBoard",
     "directories": {
       "output": "release"
     },

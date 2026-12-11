@@ -818,7 +818,7 @@ export default function App() {
           ).padStart(2, '0')}`;
           const a = document.createElement('a');
           a.href = url;
-          a.download = `TeachingPad-Lecture-${stamp}.${recordExtRef.current}`;
+          a.download = `SanviBoard-Lecture-${stamp}.${recordExtRef.current}`;
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
@@ -997,7 +997,7 @@ export default function App() {
         onInstallApp={async () => {
           const res = await install();
           if (res === 'accepted') {
-            showToast('Teaching Pad installed!');
+            showToast('SanviBoard installed!');
           }
         }}
       />

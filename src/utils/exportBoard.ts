@@ -29,7 +29,7 @@ export async function exportCurrentPageAsPNG(
   const url = canvas.toDataURL('image/png');
   const link = document.createElement('a');
   link.href = url;
-  link.download = `TeachingPad-${page.name.replace(/\s+/g, '-')}-${formatDateStamp()}.png`;
+  link.download = `SanviBoard-${page.name.replace(/\s+/g, '-')}-${formatDateStamp()}.png`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -65,5 +65,5 @@ export async function exportAllPagesAsPDF(
     pdf.addImage(imgData, 'JPEG', 0, 0, width, height);
   }
 
-  pdf.save(`TeachingPad-Notes-${formatDateStamp()}.pdf`);
+  pdf.save(`SanviBoard-Notes-${formatDateStamp()}.pdf`);
 }

@@ -492,9 +492,9 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
             title={
               liveMode
                 ? 'Live Mode active — tap or hover to open tools'
-                : 'Tap or hover to open Teaching Pad tools (drag to move)'
+                : 'Tap or hover to open SanviBoard tools (drag to move)'
             }
-            aria-label="Open Teaching Pad toolbar"
+            aria-label="Open SanviBoard toolbar"
             className={
               liveMode
                 ? 'relative flex h-8 w-8 cursor-grab items-center justify-center rounded-full border border-white/30 bg-slate-900/35 text-white/80 opacity-45 shadow-md backdrop-blur-xs transition-all hover:scale-110 hover:bg-slate-900/90 hover:opacity-100 active:cursor-grabbing'
@@ -546,8 +546,13 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
               className="flex cursor-grab items-center gap-2 py-1 text-slate-300 active:cursor-grabbing"
             >
               <GripHorizontal className="h-4 w-4 text-slate-400" />
+              <img
+                src="/assets/aistudio/1797000247936_6386ac87.png"
+                alt="SanviBoard logo"
+                className="h-5 w-5 rounded-md object-cover ring-1 ring-white/20"
+              />
               <span className="text-xs font-semibold tracking-tight text-white whitespace-nowrap">
-                Teaching Pad
+                SanviBoard
               </span>
               <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
                 · Page {activePageIndex + 1}/{pages.length}
@@ -977,7 +982,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
               <p className="rounded-xl bg-white/5 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
                 {isIOS
                   ? 'In Safari, tap Share at the bottom, then choose "Add to Home Screen".'
-                  : 'Open Teaching Pad in Chrome, Edge, or Samsung Internet and tap the install icon in the address bar or browser menu -> "Install App".'}
+                  : 'Open SanviBoard in Chrome, Edge, or Samsung Internet and tap the install icon in the address bar or browser menu -> "Install App".'}
               </p>
             )}
 

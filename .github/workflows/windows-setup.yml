@@ -1,4 +1,4 @@
-name: Build Teaching Pad Windows Setup
+name: Build SanviBoard Windows Setup
 
 on:
   push:
@@ -26,9 +26,9 @@ jobs:
       - name: Build Windows Setup (.exe)
         run: npm run build:win
 
-      - name: Upload Teaching Pad Windows Setup artifact
+      - name: Upload SanviBoard Windows Setup artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Teaching-Pad-Windows-Setup
+          name: SanviBoard-Windows-Setup
           path: release/*.exe
           if-no-files-found: error

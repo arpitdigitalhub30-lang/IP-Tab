@@ -11,7 +11,7 @@ function createWindow() {
     height: 800,
     minWidth: 800,
     minHeight: 600,
-    title: 'Teaching Pad',
+    title: 'SanviBoard',
     backgroundColor: '#ffffff',
     autoHideMenuBar: true,
     fullscreenable: true,

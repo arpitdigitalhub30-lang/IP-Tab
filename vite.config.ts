@@ -15,7 +15,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         manifestFilename: 'manifest.json',
         includeAssets: [
-          'icon.svg',
+          'favicon.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -23,10 +23,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Teaching Pad',
-          short_name: 'Teaching Pad',
+          name: 'SanviBoard',
+          short_name: 'SanviBoard',
           description:
-            'Fast, ultra-responsive interactive flat panel whiteboard for S-Pen, touch, and desktop teaching.',
+            'SanviBoard — Fast, ultra-responsive interactive flat panel whiteboard for S-Pen, touch, and desktop teaching.',
           theme_color: '#0f172a',
           background_color: '#ffffff',
           display: 'standalone',

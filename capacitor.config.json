@@ -1,6 +1,6 @@
 {
-  "appId": "com.teachingpad.app",
-  "appName": "Teaching Pad",
+  "appId": "com.sanviboard.app",
+  "appName": "SanviBoard",
   "webDir": "dist",
   "server": {
     "androidScheme": "https"
