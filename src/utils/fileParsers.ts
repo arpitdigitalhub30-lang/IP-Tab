@@ -320,6 +320,70 @@ async function parsePptxFile(file: File): Promise<ImportedResource> {
   };
 }
 
+const ALLOWED_YOUTUBE_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+  'www.youtu.be',
+  'youtube-nocookie.com',
+  'www.youtube-nocookie.com',
+]);
+
+export function parseYouTubeUrl(rawInput: string): ImportedResource {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error('Please paste a YouTube video link.');
+  }
+
+  const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withProtocol);
+  } catch {
+    throw new Error('Invalid URL. Please paste a valid YouTube link.');
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only standard http/https YouTube links are supported.');
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_YOUTUBE_HOSTS.has(host)) {
+    throw new Error('Please paste a valid youtube.com or youtu.be video link.');
+  }
+
+  let videoId = '';
+  if (host === 'youtu.be' || host === 'www.youtu.be') {
+    videoId = parsed.pathname.split('/').filter(Boolean)[0] || '';
+  } else {
+    const queryId = parsed.searchParams.get('v');
+    if (queryId) {
+      videoId = queryId;
+    } else {
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (
+        segments.length >= 2 &&
+        ['embed', 'shorts', 'live', 'v'].includes(segments[0].toLowerCase())
+      ) {
+        videoId = segments[1];
+      }
+    }
+  }
+
+  if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    throw new Error('Could not find a valid YouTube video ID in that link.');
+  }
+
+  return {
+    type: 'youtube',
+    name: `YouTube (${videoId})`,
+    videoId,
+    embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1`,
+    originalUrl: trimmed,
+  };
+}
+
 export async function parseImportedFiles(files: FileList | File[]): Promise<ImportedResource> {
   const fileArr = Array.from(files);
   if (fileArr.length === 0) {
@@ -349,6 +413,19 @@ export async function parseImportedFiles(files: FileList | File[]): Promise<Impo
 
   const file = fileArr[0];
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
+
+  // 0. Local Video (.mp4, .webm, .mov, .m4v, .ogg)
+  if (
+    file.type.startsWith('video/') ||
+    ['mp4', 'webm', 'mov', 'm4v', 'ogg'].includes(ext)
+  ) {
+    const src = URL.createObjectURL(file);
+    return {
+      type: 'video',
+      name: file.name,
+      src,
+    };
+  }
 
   // 1. Single Image
   if (file.type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) {
@@ -407,6 +484,6 @@ export async function parseImportedFiles(files: FileList | File[]): Promise<Impo
   }
 
   throw new Error(
-    `Unsupported file format (.${ext || 'unknown'}). Please import PDF, Image, Word (.docx), Excel (.xlsx/.csv), or PowerPoint (.pptx).`
+    `Unsupported file format (.${ext || 'unknown'}). Please import Video (.mp4/.webm/.mov), PDF, Image, Word (.docx), Excel (.xlsx/.csv), or PowerPoint (.pptx).`
   );
 }

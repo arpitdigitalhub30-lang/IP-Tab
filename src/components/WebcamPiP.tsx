@@ -4,11 +4,16 @@ import { Camera, Circle, EyeOff, Maximize2, Square } from 'lucide-react';
 interface WebcamPiPProps {
   stream: MediaStream | null;
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  liveMode?: boolean;
 }
 
 const SIZES = [132, 184, 240];
 
-export const WebcamPiP: React.FC<WebcamPiPProps> = ({ stream, videoRef }) => {
+export const WebcamPiP: React.FC<WebcamPiPProps> = ({
+  stream,
+  videoRef,
+  liveMode = false,
+}) => {
   const [shape, setShape] = useState<'circle' | 'rounded'>('circle');
   const [sizeIdx, setSizeIdx] = useState<number>(0);
   const [hidden, setHidden] = useState<boolean>(false);
@@ -97,10 +102,14 @@ export const WebcamPiP: React.FC<WebcamPiPProps> = ({ stream, videoRef }) => {
           type="button"
           onClick={() => setHidden(false)}
           title="Show Face-Cam preview"
-          className="flex h-11 items-center gap-1.5 rounded-full border border-white/20 bg-slate-900/90 px-3.5 text-xs font-semibold text-white shadow-xl backdrop-blur"
+          className={`flex items-center gap-1.5 rounded-full border border-white/20 bg-slate-900/90 text-xs font-semibold text-white shadow-xl backdrop-blur transition-opacity ${
+            liveMode
+              ? 'h-8 w-8 justify-center opacity-40 hover:opacity-100'
+              : 'h-11 px-3.5'
+          }`}
         >
           <Camera className="h-4 w-4 text-sky-400" />
-          <span>Show Cam</span>
+          {!liveMode && <span>Show Cam</span>}
         </button>
       </div>
     );
@@ -132,10 +141,14 @@ export const WebcamPiP: React.FC<WebcamPiPProps> = ({ stream, videoRef }) => {
         className="pointer-events-none h-full w-full -scale-x-100 object-cover"
       />
 
-      {/* Quick Overlay Controls on Hover / Tap */}
+      {/* Quick Overlay Controls on Hover / Tap (strictly hidden until hover in Live Mode) */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 bottom-2 flex items-center justify-center gap-1 opacity-90 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
+        className={`absolute inset-x-0 bottom-2 flex items-center justify-center gap-1 transition-opacity ${
+          liveMode
+            ? 'opacity-0 group-hover:opacity-100'
+            : 'opacity-90 sm:opacity-0 sm:group-hover:opacity-100'
+        }`}
       >
         <button
           type="button"

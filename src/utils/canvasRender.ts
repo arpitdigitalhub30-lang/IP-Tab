@@ -14,80 +14,107 @@ export function isDarkBackground(bg: BoardBackground): boolean {
   return bg === 'blackboard' || bg === 'chalkboard';
 }
 
+export interface CanvasViewport {
+  scale: number;
+  x: number;
+  y: number;
+}
+
 export function drawBoardBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
   background: BoardBackground,
-  showGridOverlay = false
+  showGridOverlay = false,
+  viewport?: CanvasViewport
 ): void {
   ctx.save();
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
 
+  // Fill base background color across full viewport in screen coordinates
   if (background === 'white') {
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, width, height);
   } else if (background === 'blackboard') {
     ctx.fillStyle = '#111827';
-    ctx.fillRect(0, 0, width, height);
   } else if (background === 'chalkboard') {
     ctx.fillStyle = '#143B2B';
-    ctx.fillRect(0, 0, width, height);
   } else if (background === 'grid') {
     ctx.fillStyle = '#F8FAFC';
-    ctx.fillRect(0, 0, width, height);
+  } else if (background === 'ruled') {
+    ctx.fillStyle = '#FFFDF7';
+  }
+  ctx.fillRect(0, 0, width, height);
 
+  const scale = viewport?.scale ?? 1;
+  const vx = viewport?.x ?? 0;
+  const vy = viewport?.y ?? 0;
+
+  if (viewport) {
+    ctx.translate(vx, vy);
+    ctx.scale(scale, scale);
+  }
+
+  const worldMinX = -vx / scale;
+  const worldMinY = -vy / scale;
+  const worldMaxX = (width - vx) / scale;
+  const worldMaxY = (height - vy) / scale;
+  const hairline = Math.max(0.5, 1 / scale);
+  const majorLine = Math.max(0.75, 1.25 / scale);
+
+  if (background === 'grid') {
     const minor = 24;
     const major = 120;
+    const startX = Math.floor(worldMinX / minor) * minor;
+    const startY = Math.floor(worldMinY / minor) * minor;
 
     ctx.beginPath();
     ctx.strokeStyle = '#E2E8F0';
-    ctx.lineWidth = 1;
-    for (let x = minor; x < width; x += minor) {
-      if (x % major === 0) continue;
-      ctx.moveTo(x + 0.5, 0);
-      ctx.lineTo(x + 0.5, height);
+    ctx.lineWidth = hairline;
+    for (let x = startX; x <= worldMaxX; x += minor) {
+      if (Math.round(x) % major === 0) continue;
+      ctx.moveTo(x + 0.5, worldMinY);
+      ctx.lineTo(x + 0.5, worldMaxY);
     }
-    for (let y = minor; y < height; y += minor) {
-      if (y % major === 0) continue;
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(width, y + 0.5);
+    for (let y = startY; y <= worldMaxY; y += minor) {
+      if (Math.round(y) % major === 0) continue;
+      ctx.moveTo(worldMinX, y + 0.5);
+      ctx.lineTo(worldMaxX, y + 0.5);
     }
     ctx.stroke();
 
+    const startMajorX = Math.floor(worldMinX / major) * major;
+    const startMajorY = Math.floor(worldMinY / major) * major;
     ctx.beginPath();
     ctx.strokeStyle = '#CBD5E1';
-    ctx.lineWidth = 1.25;
-    for (let x = major; x < width; x += major) {
-      ctx.moveTo(x + 0.5, 0);
-      ctx.lineTo(x + 0.5, height);
+    ctx.lineWidth = majorLine;
+    for (let x = startMajorX; x <= worldMaxX; x += major) {
+      ctx.moveTo(x + 0.5, worldMinY);
+      ctx.lineTo(x + 0.5, worldMaxY);
     }
-    for (let y = major; y < height; y += major) {
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(width, y + 0.5);
+    for (let y = startMajorY; y <= worldMaxY; y += major) {
+      ctx.moveTo(worldMinX, y + 0.5);
+      ctx.lineTo(worldMaxX, y + 0.5);
     }
     ctx.stroke();
   } else if (background === 'ruled') {
-    ctx.fillStyle = '#FFFDF7';
-    ctx.fillRect(0, 0, width, height);
-
     const lineGap = 36;
+    const startY = Math.max(72, Math.floor(worldMinY / lineGap) * lineGap);
     ctx.beginPath();
     ctx.strokeStyle = '#DBEAFE';
-    ctx.lineWidth = 1;
-    for (let y = 72; y < height; y += lineGap) {
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(width, y + 0.5);
+    ctx.lineWidth = hairline;
+    for (let y = startY; y <= worldMaxY; y += lineGap) {
+      ctx.moveTo(worldMinX, y + 0.5);
+      ctx.lineTo(worldMaxX, y + 0.5);
     }
     ctx.stroke();
 
     // Margin line
     ctx.beginPath();
     ctx.strokeStyle = '#FCA5A5';
-    ctx.lineWidth = 1.25;
-    ctx.moveTo(64.5, 0);
-    ctx.lineTo(64.5, height);
+    ctx.lineWidth = majorLine;
+    ctx.moveTo(64.5, worldMinY);
+    ctx.lineTo(64.5, worldMaxY);
     ctx.stroke();
   }
 
@@ -96,30 +123,34 @@ export function drawBoardBackground(
     const step = 32;
     const majorStep = 160;
     const dark = isDarkBackground(background);
+    const startX = Math.floor(worldMinX / step) * step;
+    const startY = Math.floor(worldMinY / step) * step;
 
     ctx.beginPath();
     ctx.strokeStyle = dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)';
-    ctx.lineWidth = 1;
-    for (let x = step; x < width; x += step) {
-      ctx.moveTo(x + 0.5, 0);
-      ctx.lineTo(x + 0.5, height);
+    ctx.lineWidth = hairline;
+    for (let x = startX; x <= worldMaxX; x += step) {
+      ctx.moveTo(x + 0.5, worldMinY);
+      ctx.lineTo(x + 0.5, worldMaxY);
     }
-    for (let y = step; y < height; y += step) {
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(width, y + 0.5);
+    for (let y = startY; y <= worldMaxY; y += step) {
+      ctx.moveTo(worldMinX, y + 0.5);
+      ctx.lineTo(worldMaxX, y + 0.5);
     }
     ctx.stroke();
 
+    const startMajorX = Math.floor(worldMinX / majorStep) * majorStep;
+    const startMajorY = Math.floor(worldMinY / majorStep) * majorStep;
     ctx.beginPath();
     ctx.strokeStyle = dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.15)';
-    ctx.lineWidth = 1.25;
-    for (let x = majorStep; x < width; x += majorStep) {
-      ctx.moveTo(x + 0.5, 0);
-      ctx.lineTo(x + 0.5, height);
+    ctx.lineWidth = majorLine;
+    for (let x = startMajorX; x <= worldMaxX; x += majorStep) {
+      ctx.moveTo(x + 0.5, worldMinY);
+      ctx.lineTo(x + 0.5, worldMaxY);
     }
-    for (let y = majorStep; y < height; y += majorStep) {
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(width, y + 0.5);
+    for (let y = startMajorY; y <= worldMaxY; y += majorStep) {
+      ctx.moveTo(worldMinX, y + 0.5);
+      ctx.lineTo(worldMaxX, y + 0.5);
     }
     ctx.stroke();
   }

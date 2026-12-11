@@ -164,6 +164,18 @@ export type ImportedResource =
       type: 'image-deck';
       name: string;
       slides: Array<{ name: string; src: string }>;
+    }
+  | {
+      type: 'video';
+      name: string;
+      src: string;
+    }
+  | {
+      type: 'youtube';
+      name: string;
+      videoId: string;
+      embedUrl: string;
+      originalUrl: string;
     };
 
 export const PEN_COLORS = [

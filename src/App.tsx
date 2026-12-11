@@ -23,7 +23,7 @@ import {
 } from './types/board';
 import { isDarkBackground } from './utils/canvasRender';
 import { exportAllPagesAsPDF, exportCurrentPageAsPNG } from './utils/exportBoard';
-import { parseImportedFiles } from './utils/fileParsers';
+import { parseImportedFiles, parseYouTubeUrl } from './utils/fileParsers';
 
 function pickSupportedMimeType(hasVideo: boolean): { mimeType: string; ext: string } {
   const videoCandidates = [
@@ -136,6 +136,12 @@ export default function App() {
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [webcamStream, setWebcamStream] = useState<MediaStream | null>(null);
 
+  // YouTube Live Clean Full-Screen Mode & Standalone Face-Cam PiP state
+  const [liveMode, setLiveMode] = useState<boolean>(false);
+  const [liveWebcamStream, setLiveWebcamStream] = useState<MediaStream | null>(null);
+  const liveWebcamRef = useRef<MediaStream | null>(null);
+  const enteredNativeFullscreenRef = useRef<boolean>(false);
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const activeStreamsRef = useRef<MediaStream[]>([]);
@@ -147,11 +153,95 @@ export default function App() {
   // Detect portrait mobile orientation for responsive Top/Bottom vs Left/Right split-screen
   useEffect(() => {
     const checkLayout = () => {
-      setIsPortraitMobile(window.innerWidth < 768 && window.innerHeight > window.innerWidth);
+      setIsPortraitMobile(
+        window.innerWidth < 768 && window.innerHeight > window.innerWidth
+      );
     };
     window.addEventListener('resize', checkLayout);
-    return () => window.removeEventListener('resize', checkLayout);
+    window.addEventListener('orientationchange', checkLayout);
+    return () => {
+      window.removeEventListener('resize', checkLayout);
+      window.removeEventListener('orientationchange', checkLayout);
+    };
   }, []);
+
+  // Sync Live Mode if user exits native browser fullscreen via Esc key
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement) {
+        enteredNativeFullscreenRef.current = true;
+      } else if (enteredNativeFullscreenRef.current) {
+        enteredNativeFullscreenRef.current = false;
+        setLiveMode(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  // Cleanup standalone live webcam on unmount
+  useEffect(() => {
+    return () => {
+      liveWebcamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  // Toggle YouTube Live Clean Full-Screen Mode
+  const handleToggleLiveMode = useCallback(async () => {
+    if (!liveMode) {
+      setLiveMode(true);
+      setSelectedId(null);
+      try {
+        const el = document.documentElement as HTMLElement & {
+          webkitRequestFullscreen?: () => Promise<void> | void;
+        };
+        if (typeof el.requestFullscreen === 'function') {
+          await el.requestFullscreen();
+        } else if (typeof el.webkitRequestFullscreen === 'function') {
+          await el.webkitRequestFullscreen();
+        }
+      } catch {
+        // Still keep clean Live Mode active even if fullscreen is restricted in an iframe
+      }
+    } else {
+      setLiveMode(false);
+      enteredNativeFullscreenRef.current = false;
+      try {
+        if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+          await document.exitFullscreen();
+        }
+      } catch {
+        // ignore exitFullscreen errors
+      }
+    }
+  }, [liveMode]);
+
+  // Toggle draggable Face-Cam (Webcam PiP) independently for YouTube Live classes
+  const handleToggleFaceCam = useCallback(async () => {
+    if (liveWebcamRef.current) {
+      liveWebcamRef.current.getTracks().forEach((t) => t.stop());
+      liveWebcamRef.current = null;
+      setLiveWebcamStream(null);
+      if (!liveMode) showToast('Face-Cam turned off');
+      return;
+    }
+
+    if (webcamStream) {
+      // If recording webcam is active, stop its visual preview only if not recording
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      liveWebcamRef.current = stream;
+      setLiveWebcamStream(stream);
+    } catch {
+      showToast('Camera permission denied or no webcam detected');
+    }
+  }, [liveMode, showToast, webcamStream]);
 
   // Recording timer
   useEffect(() => {
@@ -372,33 +462,60 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleDeleteElement, handleRedo, handleUndo, selectedId]);
 
-  // Place image or snipped region onto whiteboard
+  // Place image or snipped region onto whiteboard (inside current zoomed/panned view)
   const placeImageOnBoard = useCallback(
     (src: string, rawW: number, rawH: number, label: string) => {
       const boardSize = boardRef.current?.getSize() || { width: 800, height: 600 };
+      const vp = boardRef.current?.getViewport() || { scale: 1, x: 0, y: 0 };
       const maxW = Math.max(220, Math.min(540, boardSize.width * 0.62));
       const maxH = Math.max(160, Math.min(420, boardSize.height * 0.45));
       const scale = Math.min(1, maxW / Math.max(1, rawW), maxH / Math.max(1, rawH));
-      const width = Math.round(Math.max(80, rawW * scale));
-      const height = Math.round(Math.max(60, rawH * scale));
+      const width = Math.round(Math.max(80, (rawW * scale) / vp.scale));
+      const height = Math.round(Math.max(60, (rawH * scale) / vp.scale));
+      const worldX = Math.round((28 - vp.x) / vp.scale);
+      const worldY = Math.round((28 - vp.y) / vp.scale);
 
       const item: ImageItem = {
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         kind: 'image',
-        x: 28,
-        y: 28,
+        x: worldX,
+        y: worldY,
         width,
         height,
         src,
         label,
       };
       handleAddElement(item);
-      showToast('Added to board — use Select tool to move or resize');
+      showToast('Added to board — select, drag, or 2-finger pinch to resize');
     },
     [handleAddElement, showToast]
   );
 
-  // Universal file import handler
+  const revokeResourceUrls = useCallback((res: ImportedResource | null) => {
+    if (!res) return;
+    if (res.type === 'video' && res.src.startsWith('blob:')) {
+      URL.revokeObjectURL(res.src);
+    } else if (res.type === 'pptx') {
+      res.slides.forEach((s) =>
+        s.images.forEach((u) => {
+          if (u.startsWith('blob:')) URL.revokeObjectURL(u);
+        })
+      );
+    }
+  }, []);
+
+  const resourceRef = useRef<ImportedResource | null>(null);
+  useEffect(() => {
+    resourceRef.current = resource;
+  }, [resource]);
+
+  useEffect(() => {
+    return () => {
+      revokeResourceUrls(resourceRef.current);
+    };
+  }, [revokeResourceUrls]);
+
+  // Universal file import handler (PDF, Word, Excel, PPT, Images, Local Videos)
   const handleImportFiles = useCallback(
     async (files: FileList | File[]) => {
       setIsLoadingResource(true);
@@ -409,6 +526,7 @@ export default function App() {
           placeImageOnBoard(parsed.src, parsed.naturalWidth, parsed.naturalHeight, parsed.name);
           setSettings((prev) => ({ ...prev, tool: 'select' }));
         } else {
+          revokeResourceUrls(resourceRef.current);
           setResource(parsed);
           setSplitScreen(true);
           showToast(`Loaded ${parsed.name}`);
@@ -419,7 +537,23 @@ export default function App() {
         setIsLoadingResource(false);
       }
     },
-    [placeImageOnBoard, showToast, splitScreen]
+    [placeImageOnBoard, revokeResourceUrls, showToast, splitScreen]
+  );
+
+  // YouTube link loader for Split-Screen Resource Panel
+  const handleLoadYouTubeUrl = useCallback(
+    (url: string) => {
+      try {
+        const parsed = parseYouTubeUrl(url);
+        revokeResourceUrls(resourceRef.current);
+        setResource(parsed);
+        setSplitScreen(true);
+        showToast('YouTube video loaded');
+      } catch (err) {
+        showToast((err as Error)?.message || 'Invalid YouTube link');
+      }
+    },
+    [revokeResourceUrls, showToast]
   );
 
   // Export notes
@@ -531,14 +665,19 @@ export default function App() {
       let micStream: MediaStream | null = null;
       let camStream: MediaStream | null = null;
 
-      // 1. Webcam Face-Cam PiP (if toggled on)
+      // 1. Webcam Face-Cam PiP (reuse active Live Face-Cam if already running!)
       if (recordingConfig.includeWebcam) {
-        camStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: false,
-        });
-        createdStreams.push(camStream);
-        setWebcamStream(camStream);
+        if (liveWebcamRef.current) {
+          camStream = liveWebcamRef.current;
+          setWebcamStream(camStream);
+        } else {
+          camStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+            audio: false,
+          });
+          createdStreams.push(camStream);
+          setWebcamStream(camStream);
+        }
       }
 
       // 2. Microphone Audio (if toggled on)
@@ -730,7 +869,7 @@ export default function App() {
         ref={globalFileInputRef}
         type="file"
         multiple
-        accept=".pdf,.docx,.xlsx,.xls,.csv,.pptx,image/*"
+        accept=".pdf,.docx,.xlsx,.csv,.pptx,.mp4,.webm,.mov,video/*,image/*"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -761,6 +900,7 @@ export default function App() {
               <ResourcePanel
                 resource={resource}
                 onImportFiles={handleImportFiles}
+                onLoadYouTubeUrl={handleLoadYouTubeUrl}
                 onSnipToBoard={placeImageOnBoard}
                 onToast={showToast}
                 isLoading={isLoadingResource}
@@ -847,6 +987,10 @@ export default function App() {
             setRecordingModalOpen(true);
           }
         }}
+        liveMode={liveMode}
+        onToggleLiveMode={handleToggleLiveMode}
+        faceCamEnabled={Boolean(liveWebcamStream || webcamStream)}
+        onToggleFaceCam={handleToggleFaceCam}
         isInstallable={isInstallable}
         isInstalled={isInstalled}
         isIOS={isIOS}
@@ -869,8 +1013,12 @@ export default function App() {
         onStart={handleStartRecording}
       />
 
-      {/* Floating Draggable Webcam Face-Cam PiP */}
-      <WebcamPiP stream={webcamStream} videoRef={webcamVideoRef} />
+      {/* Floating Draggable Webcam Face-Cam PiP (works in both Live Mode and Recording) */}
+      <WebcamPiP
+        stream={webcamStream || liveWebcamStream}
+        videoRef={webcamVideoRef}
+        liveMode={liveMode}
+      />
 
       {/* Minimal Floating Live Recording Indicator */}
       <RecordingIndicator
@@ -881,16 +1029,16 @@ export default function App() {
         onStop={handleStopRecording}
       />
 
-      {/* Non-intrusive Offline Mode Indicator */}
-      {!isOnline && (
+      {/* Non-intrusive Offline Mode Indicator (hidden in clean Live Mode) */}
+      {!isOnline && !liveMode && (
         <div className="pointer-events-none fixed left-3 top-3 z-50 flex items-center gap-1.5 rounded-full bg-amber-600/95 px-3 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur">
           <WifiOff className="h-3.5 w-3.5" />
           <span>Offline Mode</span>
         </div>
       )}
 
-      {/* Lightweight Non-Blocking Toast Notification */}
-      {toast && (
+      {/* Lightweight Non-Blocking Toast Notification (suppressed in clean Live Mode) */}
+      {toast && !liveMode && (
         <div className="pointer-events-none fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-xl bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur">
           {toast}
         </div>

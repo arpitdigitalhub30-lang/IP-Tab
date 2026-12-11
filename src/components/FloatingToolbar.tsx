@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  Camera,
+  CameraOff,
   ChevronLeft,
   ChevronRight,
   Circle,
@@ -10,12 +12,13 @@ import {
   Download,
   Eraser,
   FileDown,
-  FolderOpen,
+  FolderPlus,
   Grid2x2,
-  GripVertical,
+  GripHorizontal,
   Highlighter,
   ImageDown,
   Layers,
+  Maximize2,
   Minimize2,
   Minus,
   MonitorDown,
@@ -23,6 +26,7 @@ import {
   PenTool,
   Pencil,
   Plus,
+  Radio,
   Redo2,
   Ruler,
   Shapes,
@@ -44,7 +48,7 @@ import {
   type ToolType,
 } from '../types/board';
 
-type PopoverKey =
+type SubPanelKey =
   | 'pen'
   | 'pencil'
   | 'highlighter'
@@ -82,7 +86,6 @@ const ToolSizeControl: React.FC<ToolSizeControlProps> = ({
 
   return (
     <div className="space-y-2.5 rounded-xl bg-white/5 p-2.5">
-      {/* Header + Live Size Preview Circle */}
       <div className="flex items-center justify-between gap-3">
         <div>
           <div className="text-[11px] font-medium text-slate-300">{label}</div>
@@ -91,7 +94,7 @@ const ToolSizeControl: React.FC<ToolSizeControlProps> = ({
           </div>
         </div>
 
-        {/* Live Size Preview Stage (fixed 54px container so layout never shifts) */}
+        {/* Live Size Preview Circle */}
         <div
           aria-label={`Live size preview: ${clamped} pixels`}
           className="flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-xl border border-white/10 bg-slate-950/75"
@@ -203,6 +206,10 @@ interface FloatingToolbarProps {
   isExporting: boolean;
   isRecording: boolean;
   onOpenRecordingModal: () => void;
+  liveMode: boolean;
+  onToggleLiveMode: () => void;
+  faceCamEnabled: boolean;
+  onToggleFaceCam: () => void;
   isInstallable: boolean;
   isInstalled: boolean;
   isIOS: boolean;
@@ -212,7 +219,7 @@ interface FloatingToolbarProps {
 const SHAPE_TOOLS: Array<{ id: ToolType; label: string; icon: React.ReactNode }> = [
   { id: 'line', label: 'Line', icon: <Minus className="h-4 w-4 -rotate-45" /> },
   { id: 'arrow', label: 'Arrow', icon: <ArrowUpRight className="h-4 w-4" /> },
-  { id: 'rect', label: 'Rectangle', icon: <Square className="h-4 w-4" /> },
+  { id: 'rect', label: 'Rect', icon: <Square className="h-4 w-4" /> },
   { id: 'circle', label: 'Circle', icon: <Circle className="h-4 w-4" /> },
   { id: 'triangle', label: 'Triangle', icon: <Triangle className="h-4 w-4" /> },
 ];
@@ -275,21 +282,36 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   isExporting,
   isRecording,
   onOpenRecordingModal,
+  liveMode,
+  onToggleLiveMode,
+  faceCamEnabled,
+  onToggleFaceCam,
   isInstallable,
   isInstalled,
   isIOS,
   onInstallApp,
 }) => {
-  const toolbarRef = useRef<HTMLDivElement>(null);
-  const [collapsed, setCollapsed] = useState(false);
-  const [openPopover, setOpenPopover] = useState<PopoverKey>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [showInstallHelp, setShowInstallHelp] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
 
-  // Floating position (defaults centered near bottom edge for thumb/S-Pen ergonomics)
-  const [pos, setPos] = useState<{ x: number; y: number }>(() => ({
-    x: typeof window !== 'undefined' ? Math.round(window.innerWidth / 2) : 640,
-    y: typeof window !== 'undefined' ? Math.max(80, window.innerHeight - 44) : 720,
+  // DEFAULT HIDDEN: only one small circular floating popup button is shown on load
+  const [expanded, setExpanded] = useState<boolean>(false);
+  const [activeSubPanel, setActiveSubPanel] = useState<SubPanelKey>(null);
+  const [confirmClear, setConfirmClear] = useState<boolean>(false);
+  const [showInstallHelp, setShowInstallHelp] = useState<boolean>(false);
+
+  // Brief cooldown after manual close so mouse/S-Pen hover doesn't instantly reopen it
+  const suppressHoverUntilRef = useRef<number>(0);
+
+  // Track live viewport so popup width & clamping stay exact on rotation/resize
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    h: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
+
+  // Floating button position (defaults to bottom-right corner so 100% of board stays open)
+  const [fabPos, setFabPos] = useState<{ x: number; y: number }>(() => ({
+    x: typeof window !== 'undefined' ? Math.max(40, window.innerWidth - 44) : 1200,
+    y: typeof window !== 'undefined' ? Math.max(40, window.innerHeight - 44) : 720,
   }));
 
   const dragRef = useRef<{
@@ -300,40 +322,57 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     moved: boolean;
   } | null>(null);
 
-  // Keep toolbar safely inside viewport on resize / rotation
-  const clampPosition = (nx: number, ny: number) => {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const rect = toolbarRef.current?.getBoundingClientRect();
-    const halfW = rect ? Math.min(rect.width / 2, vw / 2 - 8) : 32;
-    const halfH = rect ? rect.height / 2 : 28;
+  const clampFab = (nx: number, ny: number) => {
+    const pad = 32;
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 800;
     return {
-      x: Math.max(halfW + 8, Math.min(vw - halfW - 8, nx)),
-      y: Math.max(halfH + 8, Math.min(vh - halfH - 8, ny)),
+      x: Math.max(pad, Math.min(w - pad, nx)),
+      y: Math.max(pad, Math.min(h - pad, ny)),
     };
   };
 
   useEffect(() => {
     const onResize = () => {
-      setPos((prev) => clampPosition(prev.x, prev.y));
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+      setFabPos((prev) => clampFab(prev.x, prev.y));
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
 
-  // Close popover when clicking outside toolbar
+  const collapseMenu = (suppressHoverMs = 350) => {
+    suppressHoverUntilRef.current = performance.now() + suppressHoverMs;
+    setExpanded(false);
+    setActiveSubPanel(null);
+    setConfirmClear(false);
+    setShowInstallHelp(false);
+  };
+
+  // Click / tap anywhere outside the popup collapses it back into the single floating button
   useEffect(() => {
-    if (!openPopover) return;
-    const onOutside = (e: PointerEvent) => {
-      if (toolbarRef.current && !toolbarRef.current.contains(e.target as Node)) {
-        setOpenPopover(null);
-        setConfirmClear(false);
-        setShowInstallHelp(false);
+    if (!expanded) return;
+    const onPointerDownOutside = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        collapseMenu(200);
       }
     };
-    window.addEventListener('pointerdown', onOutside);
-    return () => window.removeEventListener('pointerdown', onOutside);
-  }, [openPopover]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        collapseMenu(200);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDownOutside, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDownOutside, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [expanded]);
 
   const handleDragStart = (e: React.PointerEvent<HTMLElement>) => {
     e.stopPropagation();
@@ -341,8 +380,8 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     dragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
-      origX: pos.x,
-      origY: pos.y,
+      origX: fabPos.x,
+      origY: fabPos.y,
       moved: false,
     };
   };
@@ -353,10 +392,10 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     e.stopPropagation();
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
       drag.moved = true;
     }
-    setPos(clampPosition(drag.origX + dx, drag.origY + dy));
+    setFabPos(clampFab(drag.origX + dx, drag.origY + dy));
   };
 
   const handleDragEnd = (
@@ -379,1017 +418,987 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     settings.tool === 'circle' ||
     settings.tool === 'triangle';
 
-  const openBelow =
-    pos.y < (typeof window !== 'undefined' ? window.innerHeight * 0.45 : 350);
   const activePage = pages[activePageIndex];
 
-  const selectToolWithPopover = (tool: ToolType, popover: PopoverKey) => {
+  const handleSelectTool = (tool: ToolType, panel: SubPanelKey) => {
     if (settings.tool === tool) {
-      setOpenPopover((prev) => (prev === popover ? null : popover));
+      setActiveSubPanel((prev) => (prev === panel ? null : panel));
     } else {
       onChangeSettings({ tool });
-      setOpenPopover(null);
+      setActiveSubPanel(panel);
     }
   };
 
   const handleInstallClick = () => {
     if (isInstallable) {
       onInstallApp();
-      setOpenPopover(null);
+      collapseMenu();
     } else {
       setShowInstallHelp((prev) => !prev);
     }
   };
 
-  // Collapsed single floating icon button
-  if (collapsed) {
-    return (
-      <div
-        ref={toolbarRef}
-        style={{
-          left: pos.x,
-          top: pos.y,
-          transform: 'translate(-50%, -50%)',
-          touchAction: 'none',
-        }}
-        className="fixed z-40 select-none"
-      >
-        <button
-          type="button"
-          onPointerDown={handleDragStart}
-          onPointerMove={handleDragMove}
-          onPointerUp={(e) => handleDragEnd(e, () => setCollapsed(false))}
-          onPointerCancel={(e) => handleDragEnd(e)}
-          title="Tap to expand Teaching Pad toolbar (or drag to move)"
-          aria-label="Expand toolbar"
-          className="relative flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-slate-900/90 text-white shadow-2xl backdrop-blur-md transition-transform hover:scale-105 active:scale-95"
-        >
-          <PenTool className="h-5 w-5" />
-          <span
-            style={{
-              backgroundColor:
-                settings.tool === 'pencil' ? settings.pencilColor : settings.penColor,
-            }}
-            className="absolute bottom-2 right-2 h-2.5 w-2.5 rounded-full ring-2 ring-slate-900"
-          />
-        </button>
-      </div>
-    );
-  }
+  const activeColorDot =
+    settings.tool === 'pencil'
+      ? settings.pencilColor
+      : settings.tool === 'highlighter'
+      ? settings.highlighterColor
+      : settings.tool === 'laser'
+      ? settings.laserColor
+      : settings.penColor;
+
+  // Compute safe popup anchor coordinates so the popup NEVER overflows off any screen edge
+  const vw = viewport.w;
+  const vh = viewport.h;
+  const popupWidth = Math.min(416, vw - 16);
+  const popupLeft = Math.max(
+    8,
+    Math.min(vw - popupWidth - 8, fabPos.x - popupWidth + 28)
+  );
+  const openAbove = fabPos.y > vh * 0.45;
+  const popupVerticalStyle: React.CSSProperties = openAbove
+    ? { bottom: Math.max(12, Math.min(vh - 140, vh - fabPos.y - 26)) }
+    : { top: Math.max(12, Math.min(vh - 220, fabPos.y - 26)) };
 
   return (
-    <div
-      ref={toolbarRef}
-      style={{
-        left: pos.x,
-        top: pos.y,
-        transform: 'translate(-50%, -50%)',
-        touchAction: 'none',
-      }}
-      onPointerDown={(e) => e.stopPropagation()}
-      className="fixed z-40 max-w-[calc(100vw-16px)] select-none"
-    >
-      {/* Contextual Floating Popover */}
-      {openPopover && (
+    <div ref={rootRef} className="fixed inset-0 z-40 pointer-events-none select-none">
+      {/* SINGLE COMPACT MOVABLE FLOATING POPUP BUTTON (Tiny semi-transparent dot in Live Mode) */}
+      {!expanded && (
         <div
-          className={`absolute left-1/2 z-50 w-[min(330px,calc(100vw-24px))] -translate-x-1/2 rounded-2xl border border-white/15 bg-slate-900/95 p-3.5 text-white shadow-2xl backdrop-blur-xl ${
-            openBelow ? 'top-full mt-2.5' : 'bottom-full mb-2.5'
-          }`}
+          style={{
+            left: fabPos.x,
+            top: fabPos.y,
+            transform: 'translate(-50%, -50%)',
+            touchAction: 'none',
+          }}
+          className="pointer-events-auto fixed z-40"
         >
-          {/* PEN POPOVER */}
-          {openPopover === 'pen' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">Smooth Pen</span>
-                <button
-                  type="button"
-                  onClick={() => setOpenPopover(null)}
-                  className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white"
-                  aria-label="Close"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {PEN_COLORS.map((c) => (
-                  <button
-                    key={c.hex}
-                    type="button"
-                    onClick={() =>
-                      onChangeSettings({
-                        penColor: c.hex,
-                        shapeColor: c.hex,
-                        textColor: c.hex,
-                      })
-                    }
-                    title={c.name}
-                    aria-label={c.name}
-                    style={{ backgroundColor: c.hex }}
-                    className={`h-7 w-7 rounded-full border border-white/25 transition-transform ${
-                      settings.penColor === c.hex
-                        ? 'scale-110 ring-2 ring-sky-400 ring-offset-2 ring-offset-slate-900'
-                        : 'hover:scale-105'
-                    }`}
-                  />
-                ))}
-              </div>
-
-              <ToolSizeControl
-                label="Pen Thickness"
-                value={settings.penSize}
-                onChange={(penSize) => onChangeSettings({ penSize })}
-                presets={PEN_PRESETS}
-                previewColor={settings.penColor}
-                previewVariant="pen"
+          <button
+            type="button"
+            onPointerEnter={(e) => {
+              // Expand smoothly on mouse or S-Pen hover (respecting brief close cooldown)
+              if (
+                (e.pointerType === 'mouse' || e.pointerType === 'pen') &&
+                !dragRef.current &&
+                performance.now() > suppressHoverUntilRef.current
+              ) {
+                setExpanded(true);
+              }
+            }}
+            onPointerDown={handleDragStart}
+            onPointerMove={handleDragMove}
+            onPointerUp={(e) => handleDragEnd(e, () => setExpanded(true))}
+            onPointerCancel={(e) => handleDragEnd(e)}
+            title={
+              liveMode
+                ? 'Live Mode active — tap or hover to open tools'
+                : 'Tap or hover to open Teaching Pad tools (drag to move)'
+            }
+            aria-label="Open Teaching Pad toolbar"
+            className={
+              liveMode
+                ? 'relative flex h-8 w-8 cursor-grab items-center justify-center rounded-full border border-white/30 bg-slate-900/35 text-white/80 opacity-45 shadow-md backdrop-blur-xs transition-all hover:scale-110 hover:bg-slate-900/90 hover:opacity-100 active:cursor-grabbing'
+                : 'relative flex h-[52px] w-[52px] cursor-grab items-center justify-center rounded-full border border-white/25 bg-slate-900/90 text-white shadow-2xl backdrop-blur-md transition-transform hover:scale-105 active:scale-95 active:cursor-grabbing'
+            }
+          >
+            {liveMode ? (
+              <span
+                style={{ backgroundColor: activeColorDot }}
+                className="h-2.5 w-2.5 rounded-full ring-2 ring-white/70"
               />
+            ) : (
+              <>
+                <PenTool className="h-5 w-5" />
+                <span
+                  style={{ backgroundColor: activeColorDot }}
+                  className="absolute bottom-2 right-2 h-2.5 w-2.5 rounded-full ring-2 ring-slate-900"
+                />
+              </>
+            )}
+            {isRecording && (
+              <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500 ring-2 ring-white" />
+            )}
+          </button>
+        </div>
+      )}
 
+      {/* EXPANDED RESPONSIVE GRID POPUP TOOLBAR */}
+      {expanded && (
+        <div
+          style={{
+            left: popupLeft,
+            width: popupWidth,
+            touchAction: 'manipulation',
+            ...popupVerticalStyle,
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-auto fixed z-50 flex max-h-[calc(100dvh-24px)] flex-col overflow-hidden rounded-2xl border border-white/15 bg-slate-900/95 text-white shadow-2xl backdrop-blur-xl"
+        >
+          {/* Compact Top Bar: Drag Handle + Undo/Redo + Close */}
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
+            <div
+              onPointerDown={handleDragStart}
+              onPointerMove={handleDragMove}
+              onPointerUp={(e) => handleDragEnd(e)}
+              onPointerCancel={(e) => handleDragEnd(e)}
+              style={{ touchAction: 'none' }}
+              title="Drag to move toolbar"
+              className="flex cursor-grab items-center gap-2 py-1 text-slate-300 active:cursor-grabbing"
+            >
+              <GripHorizontal className="h-4 w-4 text-slate-400" />
+              <span className="text-xs font-semibold tracking-tight text-white whitespace-nowrap">
+                Teaching Pad
+              </span>
+              <span className="font-mono-tabular text-[11px] text-slate-400 whitespace-nowrap">
+                · Page {activePageIndex + 1}/{pages.length}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1">
+              {/* Quick Step Back (Undo) & Redo right in header */}
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                title={
+                  canUndo
+                    ? `Undo · Step Back (${undoCount} step${undoCount > 1 ? 's' : ''}) [Ctrl+Z]`
+                    : 'Undo (Ctrl+Z)'
+                }
+                aria-label="Undo step back"
+                className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20 active:scale-95 disabled:bg-transparent disabled:text-slate-500 disabled:opacity-45"
+              >
+                <Undo2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                title={
+                  canRedo
+                    ? `Redo (${redoCount} step${redoCount > 1 ? 's' : ''}) [Ctrl+Y]`
+                    : 'Redo (Ctrl+Y)'
+                }
+                aria-label="Redo"
+                className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-white transition-colors hover:bg-white/20 active:scale-95 disabled:bg-transparent disabled:text-slate-500 disabled:opacity-45"
+              >
+                <Redo2 className="h-4 w-4" />
+              </button>
+
+              <div className="mx-0.5 h-5 w-px bg-white/15" />
+
+              {/* Close / Collapse back to single button */}
+              <button
+                type="button"
+                onClick={() => collapseMenu(450)}
+                title="Collapse toolbar to floating button"
+                aria-label="Close toolbar"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-white/15 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Scrollable Body (fits comfortably on every mobile portrait & landscape screen) */}
+          <div className="no-scrollbar space-y-2.5 overflow-y-auto p-3">
+            {/* ROW 1: Key Live & Teaching Actions (Balanced 3x2 Grid — Zero Cutoff on Any Mobile/Laptop) */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {/* 1. YouTube Live / Clean Full-Screen Mode */}
+              <button
+                type="button"
+                onClick={() => {
+                  const turningOn = !liveMode;
+                  onToggleLiveMode();
+                  if (turningOn) {
+                    collapseMenu(400);
+                  }
+                }}
+                title={
+                  liveMode
+                    ? 'Exit YouTube Live Full-Screen Mode'
+                    : 'Enter Clean Full-Screen YouTube Live Mode (OBS / Screencast ready)'
+                }
+                className={`flex h-11 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  liveMode
+                    ? 'bg-amber-500 text-slate-950 shadow-sm hover:bg-amber-400'
+                    : 'bg-white/10 text-slate-100 hover:bg-white/15'
+                }`}
+              >
+                {liveMode ? (
+                  <Minimize2 className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <Radio className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                )}
+                <span>{liveMode ? 'Exit Live' : 'Live Mode'}</span>
+              </button>
+
+              {/* 2. Quick Draggable Face-Cam (Webcam PiP) Toggle */}
+              <button
+                type="button"
+                onClick={onToggleFaceCam}
+                title={
+                  faceCamEnabled
+                    ? 'Turn off Face-Cam PiP'
+                    : 'Show draggable Face-Cam (Webcam PiP) on screen'
+                }
+                className={`flex h-11 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  faceCamEnabled
+                    ? 'bg-violet-600 text-white shadow-sm hover:bg-violet-500'
+                    : 'bg-white/10 text-slate-100 hover:bg-white/15'
+                }`}
+              >
+                {faceCamEnabled ? (
+                  <CameraOff className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <Camera className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+                )}
+                <span>{faceCamEnabled ? 'Cam ON' : 'Face-Cam'}</span>
+              </button>
+
+              {/* 3. YouTube Recording Button (Clear Red Accent) */}
+              <button
+                type="button"
+                onClick={() => {
+                  collapseMenu(250);
+                  onOpenRecordingModal();
+                }}
+                title={
+                  isRecording
+                    ? 'Stop and save recording'
+                    : 'Record YouTube Teaching Video (Board, Audio, Face-Cam PiP)'
+                }
+                className={`flex h-11 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold text-white transition-colors whitespace-nowrap ${
+                  isRecording
+                    ? 'bg-rose-700 ring-2 ring-rose-300'
+                    : 'bg-rose-600 hover:bg-rose-500'
+                }`}
+              >
+                <Video className="h-3.5 w-3.5 shrink-0" />
+                <span>{isRecording ? 'Stop Rec' : 'Record'}</span>
+              </button>
+
+              {/* 4. Split-Screen (Multi-Window) */}
+              <button
+                type="button"
+                onClick={onToggleSplitScreen}
+                title={
+                  splitScreen
+                    ? 'Exit Split-Screen to Single Full Whiteboard'
+                    : 'Open Split-Screen (Paper Viewer + Blank Whiteboard)'
+                }
+                className={`flex h-11 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  splitScreen
+                    ? 'bg-emerald-600 text-white shadow-sm hover:bg-emerald-500'
+                    : 'bg-white/10 text-slate-100 hover:bg-white/15'
+                }`}
+              >
+                <Columns2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{splitScreen ? 'Split ON' : 'Split-Screen'}</span>
+              </button>
+
+              {/* 5. Import File (PDF, PPT, Word, Excel, Image) */}
+              <button
+                type="button"
+                onClick={() => {
+                  collapseMenu(250);
+                  onOpenImport();
+                }}
+                title="Import PDF, PPT, Word, Excel, or Image"
+                className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-sky-600/90 px-2 text-xs font-semibold text-white transition-colors hover:bg-sky-500 whitespace-nowrap"
+              >
+                <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+                <span>Import File</span>
+              </button>
+
+              {/* 6. Export PDF / PNG */}
               <button
                 type="button"
                 onClick={() =>
-                  onChangeSettings({ palmRejection: !settings.palmRejection })
+                  setActiveSubPanel((prev) => (prev === 'export' ? null : 'export'))
                 }
-                className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
-                  settings.palmRejection
-                    ? 'bg-sky-600/25 text-sky-200 ring-1 ring-sky-400/40'
-                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                title="Export Notes as PDF or PNG"
+                className={`flex h-11 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeSubPanel === 'export'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/10 text-slate-100 hover:bg-white/15'
                 }`}
               >
-                <span>S-Pen Palm Rejection (Pen-Only)</span>
-                <span className="font-mono-tabular font-semibold">
-                  {settings.palmRejection ? 'ON' : 'OFF'}
-                </span>
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span>Export</span>
               </button>
             </div>
-          )}
 
-          {/* PENCIL POPOVER */}
-          {openPopover === 'pencil' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">
-                  Graphite Pencil
+            {liveMode && (
+              <div className="flex items-center justify-between rounded-xl bg-amber-500/15 px-3 py-1.5 text-[11px] font-medium text-amber-200 ring-1 ring-amber-400/30">
+                <span className="flex items-center gap-1.5">
+                  <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>YouTube Live Clean Full-Screen Active</span>
                 </span>
                 <button
                   type="button"
-                  onClick={() => setOpenPopover(null)}
-                  className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white"
-                  aria-label="Close"
+                  onClick={onToggleFaceCam}
+                  className="font-semibold text-white underline underline-offset-2 hover:text-amber-100"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  {faceCamEnabled ? 'Hide Face-Cam' : 'Show Face-Cam'}
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {PEN_COLORS.map((c) => (
-                  <button
-                    key={c.hex}
-                    type="button"
-                    onClick={() => onChangeSettings({ pencilColor: c.hex })}
-                    title={c.name}
-                    aria-label={c.name}
-                    style={{ backgroundColor: c.hex }}
-                    className={`h-7 w-7 rounded-full border border-white/25 transition-transform ${
-                      settings.pencilColor === c.hex
-                        ? 'scale-110 ring-2 ring-sky-400 ring-offset-2 ring-offset-slate-900'
-                        : 'hover:scale-105'
-                    }`}
-                  />
-                ))}
-              </div>
+            )}
 
-              <ToolSizeControl
-                label="Pencil Thickness"
-                value={settings.pencilSize}
-                onChange={(pencilSize) => onChangeSettings({ pencilSize })}
-                presets={PENCIL_PRESETS}
-                previewColor={settings.pencilColor}
-                previewVariant="pencil"
-              />
+            {/* ROW 2 & 3: Compact 5-Column Tool Grid (Zero Overflow on 360px+ Mobile!) */}
+            <div className="grid grid-cols-5 gap-1.5">
+              {/* Smooth Pen */}
+              <button
+                type="button"
+                onClick={() => handleSelectTool('pen', 'pen')}
+                className={`relative flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  settings.tool === 'pen'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <PenTool className="h-4 w-4" />
+                <span>Pen</span>
+                <span
+                  style={{ backgroundColor: settings.penColor }}
+                  className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-1 ring-white/80"
+                />
+              </button>
 
+              {/* Graphite Pencil */}
+              <button
+                type="button"
+                onClick={() => handleSelectTool('pencil', 'pencil')}
+                className={`relative flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  settings.tool === 'pencil'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Pencil className="h-4 w-4" />
+                <span>Pencil</span>
+                <span
+                  style={{ backgroundColor: settings.pencilColor }}
+                  className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-1 ring-white/80"
+                />
+              </button>
+
+              {/* Highlighter */}
+              <button
+                type="button"
+                onClick={() => handleSelectTool('highlighter', 'highlighter')}
+                className={`relative flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  settings.tool === 'highlighter'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Highlighter className="h-4 w-4" />
+                <span>Highlight</span>
+                <span
+                  style={{ backgroundColor: settings.highlighterColor }}
+                  className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full ring-1 ring-slate-900"
+                />
+              </button>
+
+              {/* Eraser */}
+              <button
+                type="button"
+                onClick={() => handleSelectTool('eraser', 'eraser')}
+                className={`flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  settings.tool === 'eraser'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Eraser className="h-4 w-4" />
+                <span>Eraser</span>
+              </button>
+
+              {/* Fading Laser Pointer */}
+              <button
+                type="button"
+                onClick={() => handleSelectTool('laser', 'laser')}
+                className={`flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  settings.tool === 'laser'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Crosshair className="h-4 w-4" />
+                <span>Laser</span>
+              </button>
+
+              {/* Shapes & Maths */}
               <button
                 type="button"
                 onClick={() =>
-                  onChangeSettings({ palmRejection: !settings.palmRejection })
+                  setActiveSubPanel((prev) => (prev === 'shapes' ? null : 'shapes'))
                 }
-                className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
-                  settings.palmRejection
-                    ? 'bg-sky-600/25 text-sky-200 ring-1 ring-sky-400/40'
-                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                className={`flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  isShapeActive || activeSubPanel === 'shapes'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
                 }`}
               >
-                <span>S-Pen Palm Rejection (Pen-Only)</span>
-                <span className="font-mono-tabular font-semibold">
-                  {settings.palmRejection ? 'ON' : 'OFF'}
-                </span>
+                <Shapes className="h-4 w-4" />
+                <span>Shapes</span>
+              </button>
+
+              {/* Text Tool */}
+              <button
+                type="button"
+                onClick={() => handleSelectTool('text', 'text')}
+                className={`flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  settings.tool === 'text'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Type className="h-4 w-4" />
+                <span>Text</span>
+              </button>
+
+              {/* Select / Move */}
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeSettings({ tool: 'select' });
+                  setActiveSubPanel(null);
+                }}
+                className={`flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  settings.tool === 'select'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <MousePointer2 className="h-4 w-4" />
+                <span>Select</span>
+              </button>
+
+              {/* Quick Maths Ruler Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleRuler();
+                }}
+                className={`flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  rulerVisible
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Ruler className="h-4 w-4" />
+                <span>Ruler</span>
+              </button>
+
+              {/* Board Backgrounds, Pages & Install App */}
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveSubPanel((prev) => (prev === 'board' ? null : 'board'))
+                }
+                className={`flex h-13 flex-col items-center justify-center gap-1 rounded-xl text-[10px] font-medium transition-colors ${
+                  activeSubPanel === 'board'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Layers className="h-4 w-4" />
+                <span>Pages</span>
               </button>
             </div>
-          )}
 
-          {/* HIGHLIGHTER POPOVER */}
-          {openPopover === 'highlighter' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">
-                  Translucent Highlighter
-                </span>
+            {/* Quick Page Bar + Install App shortcut when no sub-panel is expanded */}
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-white/5 px-2.5 py-1.5">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setOpenPopover(null)}
-                  className="rounded-md p-1 text-slate-400 hover:bg-white/10"
+                  disabled={activePageIndex === 0}
+                  onClick={() => onSelectPage(activePageIndex - 1)}
+                  aria-label="Previous page"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-slate-200 hover:bg-white/15 disabled:opacity-30"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <ChevronLeft className="h-4 w-4" />
                 </button>
-              </div>
-              <div className="flex items-center gap-2.5">
-                {HIGHLIGHTER_COLORS.map((c) => (
-                  <button
-                    key={c.hex}
-                    type="button"
-                    onClick={() => onChangeSettings({ highlighterColor: c.hex })}
-                    title={c.name}
-                    style={{ backgroundColor: c.hex }}
-                    className={`h-8 w-8 rounded-full transition-transform ${
-                      settings.highlighterColor === c.hex
-                        ? 'scale-110 ring-2 ring-white ring-offset-2 ring-offset-slate-900'
-                        : 'hover:scale-105'
-                    }`}
-                  />
-                ))}
-              </div>
-
-              <ToolSizeControl
-                label="Highlighter Width"
-                value={settings.highlighterSize}
-                onChange={(highlighterSize) => onChangeSettings({ highlighterSize })}
-                presets={HIGHLIGHTER_PRESETS}
-                previewColor={settings.highlighterColor}
-                previewVariant="highlighter"
-              />
-            </div>
-          )}
-
-          {/* LASER POPOVER */}
-          {openPopover === 'laser' && (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">
-                  Fading Laser Pointer (2s)
+                <span className="font-mono-tabular px-1.5 text-xs font-semibold text-slate-200 whitespace-nowrap">
+                  {activePageIndex + 1} / {pages.length}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setOpenPopover(null)}
-                  className="rounded-md p-1 text-slate-400 hover:bg-white/10"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="flex items-center gap-2.5">
-                {LASER_COLORS.map((c) => (
-                  <button
-                    key={c.hex}
-                    type="button"
-                    onClick={() => onChangeSettings({ laserColor: c.hex })}
-                    title={c.name}
-                    style={{ backgroundColor: c.hex }}
-                    className={`h-8 w-8 rounded-full transition-transform ${
-                      settings.laserColor === c.hex
-                        ? 'scale-110 ring-2 ring-white ring-offset-2 ring-offset-slate-900'
-                        : ''
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* ERASER POPOVER */}
-          {openPopover === 'eraser' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">Eraser</span>
                 <button
                   type="button"
                   onClick={() => {
-                    setOpenPopover(null);
-                    setConfirmClear(false);
+                    if (activePageIndex < pages.length - 1) {
+                      onSelectPage(activePageIndex + 1);
+                    } else {
+                      onAddPage();
+                    }
                   }}
-                  className="rounded-md p-1 text-slate-400 hover:bg-white/10"
+                  aria-label={
+                    activePageIndex < pages.length - 1 ? 'Next page' : 'Add page'
+                  }
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 text-slate-200 hover:bg-white/15"
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onChangeSettings({ eraserMode: 'stroke' })}
-                  className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
-                    settings.eraserMode === 'stroke'
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                  }`}
-                >
-                  Stroke Eraser
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeSettings({ eraserMode: 'area' })}
-                  className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
-                    settings.eraserMode === 'area'
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                  }`}
-                >
-                  Area Eraser
+                  {activePageIndex < pages.length - 1 ? (
+                    <ChevronRight className="h-4 w-4" />
+                  ) : (
+                    <Plus className="h-4 w-4" />
+                  )}
                 </button>
               </div>
 
-              <ToolSizeControl
-                label="Eraser Size"
-                value={settings.eraserSize}
-                onChange={(eraserSize) => onChangeSettings({ eraserSize })}
-                presets={ERASER_PRESETS}
-                previewColor="#FFFFFF"
-                previewVariant="eraser"
-              />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onAddPage}
+                  className="flex h-8 items-center gap-1 rounded-lg bg-white/10 px-2.5 text-[11px] font-semibold text-white hover:bg-white/15 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New Page</span>
+                </button>
 
-              <div className="border-t border-white/10 pt-2.5">
-                {!confirmClear ? (
+                {!isInstalled && (
                   <button
                     type="button"
-                    onClick={() => setConfirmClear(true)}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-500/15 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/25"
+                    onClick={handleInstallClick}
+                    className={`flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      isInstallable
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                        : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                    }`}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Clear Current Page</span>
+                    <MonitorDown className="h-3.5 w-3.5" />
+                    <span>Install App</span>
                   </button>
-                ) : (
-                  <div className="flex items-center gap-2">
+                )}
+              </div>
+            </div>
+
+            {showInstallHelp && !isInstalled && (
+              <p className="rounded-xl bg-white/5 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
+                {isIOS
+                  ? 'In Safari, tap Share at the bottom, then choose "Add to Home Screen".'
+                  : 'Open Teaching Pad in Chrome, Edge, or Samsung Internet and tap the install icon in the address bar or browser menu -> "Install App".'}
+              </p>
+            )}
+
+            {/* INLINE EXPANDABLE SUB-PANEL (Pen / Pencil / Highlighter / Eraser / Shapes / Text / Board / Export) */}
+            {activeSubPanel && (
+              <div className="space-y-3 border-t border-white/10 pt-2.5">
+                {/* PEN SETTINGS */}
+                {activeSubPanel === 'pen' && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {PEN_COLORS.map((c) => (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          onClick={() =>
+                            onChangeSettings({
+                              penColor: c.hex,
+                              shapeColor: c.hex,
+                              textColor: c.hex,
+                            })
+                          }
+                          title={c.name}
+                          aria-label={c.name}
+                          style={{ backgroundColor: c.hex }}
+                          className={`h-7 w-7 rounded-full border border-white/25 transition-transform ${
+                            settings.penColor === c.hex
+                              ? 'scale-110 ring-2 ring-sky-400 ring-offset-2 ring-offset-slate-900'
+                              : 'hover:scale-105'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <ToolSizeControl
+                      label="Pen Thickness"
+                      value={settings.penSize}
+                      onChange={(penSize) => onChangeSettings({ penSize })}
+                      presets={PEN_PRESETS}
+                      previewColor={settings.penColor}
+                      previewVariant="pen"
+                    />
                     <button
                       type="button"
-                      onClick={() => {
-                        onClearPage();
-                        setConfirmClear(false);
-                        setOpenPopover(null);
-                      }}
-                      className="flex-1 rounded-lg bg-rose-600 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+                      onClick={() =>
+                        onChangeSettings({ palmRejection: !settings.palmRejection })
+                      }
+                      className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
+                        settings.palmRejection
+                          ? 'bg-sky-600/25 text-sky-200 ring-1 ring-sky-400/40'
+                          : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                      }`}
                     >
-                      Confirm Clear
+                      <span>S-Pen Palm Rejection (Pen-Only)</span>
+                      <span className="font-mono-tabular font-semibold">
+                        {settings.palmRejection ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  </>
+                )}
+
+                {/* PENCIL SETTINGS */}
+                {activeSubPanel === 'pencil' && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {PEN_COLORS.map((c) => (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          onClick={() => onChangeSettings({ pencilColor: c.hex })}
+                          title={c.name}
+                          aria-label={c.name}
+                          style={{ backgroundColor: c.hex }}
+                          className={`h-7 w-7 rounded-full border border-white/25 transition-transform ${
+                            settings.pencilColor === c.hex
+                              ? 'scale-110 ring-2 ring-sky-400 ring-offset-2 ring-offset-slate-900'
+                              : 'hover:scale-105'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <ToolSizeControl
+                      label="Pencil Thickness"
+                      value={settings.pencilSize}
+                      onChange={(pencilSize) => onChangeSettings({ pencilSize })}
+                      presets={PENCIL_PRESETS}
+                      previewColor={settings.pencilColor}
+                      previewVariant="pencil"
+                    />
+                  </>
+                )}
+
+                {/* HIGHLIGHTER SETTINGS */}
+                {activeSubPanel === 'highlighter' && (
+                  <>
+                    <div className="flex items-center gap-2.5">
+                      {HIGHLIGHTER_COLORS.map((c) => (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          onClick={() => onChangeSettings({ highlighterColor: c.hex })}
+                          title={c.name}
+                          style={{ backgroundColor: c.hex }}
+                          className={`h-8 w-8 rounded-full transition-transform ${
+                            settings.highlighterColor === c.hex
+                              ? 'scale-110 ring-2 ring-white ring-offset-2 ring-offset-slate-900'
+                              : 'hover:scale-105'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <ToolSizeControl
+                      label="Highlighter Width"
+                      value={settings.highlighterSize}
+                      onChange={(highlighterSize) =>
+                        onChangeSettings({ highlighterSize })
+                      }
+                      presets={HIGHLIGHTER_PRESETS}
+                      previewColor={settings.highlighterColor}
+                      previewVariant="highlighter"
+                    />
+                  </>
+                )}
+
+                {/* LASER SETTINGS */}
+                {activeSubPanel === 'laser' && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-300">
+                      Laser Color (2s fade)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {LASER_COLORS.map((c) => (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          onClick={() => onChangeSettings({ laserColor: c.hex })}
+                          title={c.name}
+                          style={{ backgroundColor: c.hex }}
+                          className={`h-7 w-7 rounded-full transition-transform ${
+                            settings.laserColor === c.hex
+                              ? 'scale-110 ring-2 ring-white ring-offset-2 ring-offset-slate-900'
+                              : ''
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* ERASER SETTINGS */}
+                {activeSubPanel === 'eraser' && (
+                  <>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onChangeSettings({ eraserMode: 'stroke' })}
+                        className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
+                          settings.eraserMode === 'stroke'
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        Stroke Eraser
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeSettings({ eraserMode: 'area' })}
+                        className={`rounded-lg py-2 text-xs font-semibold transition-colors ${
+                          settings.eraserMode === 'area'
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        Area Eraser
+                      </button>
+                    </div>
+                    <ToolSizeControl
+                      label="Eraser Size"
+                      value={settings.eraserSize}
+                      onChange={(eraserSize) => onChangeSettings({ eraserSize })}
+                      presets={ERASER_PRESETS}
+                      previewColor="#FFFFFF"
+                      previewVariant="eraser"
+                    />
+                    {!confirmClear ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClear(true)}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-500/15 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/25"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Clear Current Page</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClearPage();
+                            setConfirmClear(false);
+                            collapseMenu(250);
+                          }}
+                          className="flex-1 rounded-lg bg-rose-600 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+                        >
+                          Confirm Clear
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClear(false)}
+                          className="rounded-lg bg-white/10 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/15"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* SHAPES & MATHS TOOLS */}
+                {activeSubPanel === 'shapes' && (
+                  <>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {SHAPE_TOOLS.map((sh) => (
+                        <button
+                          key={sh.id}
+                          type="button"
+                          onClick={() => {
+                            onChangeSettings({ tool: sh.id });
+                            collapseMenu(250);
+                          }}
+                          className={`flex flex-col items-center gap-1 rounded-lg py-2 text-[10px] font-medium transition-colors ${
+                            settings.tool === sh.id
+                              ? 'bg-sky-600 text-white'
+                              : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          {sh.icon}
+                          <span>{sh.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {PEN_COLORS.map((c) => (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          onClick={() => onChangeSettings({ shapeColor: c.hex })}
+                          style={{ backgroundColor: c.hex }}
+                          className={`h-6 w-6 rounded-full border border-white/25 ${
+                            settings.shapeColor === c.hex
+                              ? 'scale-110 ring-2 ring-sky-400 ring-offset-1 ring-offset-slate-900'
+                              : ''
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeSettings({ showGridOverlay: !settings.showGridOverlay })
+                      }
+                      className={`flex w-full items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors ${
+                        settings.showGridOverlay
+                          ? 'bg-sky-600 text-white'
+                          : 'bg-white/5 text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <Grid2x2 className="h-3.5 w-3.5" />
+                      <span>
+                        {settings.showGridOverlay
+                          ? 'Maths Grid Overlay: ON'
+                          : 'Toggle Maths Grid Overlay'}
+                      </span>
+                    </button>
+                  </>
+                )}
+
+                {/* TEXT SETTINGS */}
+                {activeSubPanel === 'text' && (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {PEN_COLORS.map((c) => (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          onClick={() => onChangeSettings({ textColor: c.hex })}
+                          style={{ backgroundColor: c.hex }}
+                          className={`h-7 w-7 rounded-full border border-white/25 ${
+                            settings.textColor === c.hex
+                              ? 'scale-110 ring-2 ring-sky-400 ring-offset-1 ring-offset-slate-900'
+                              : ''
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[18, 24, 32, 42].map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => onChangeSettings({ textSize: sz })}
+                          className={`font-mono-tabular rounded-lg py-1.5 text-xs font-semibold ${
+                            settings.textSize === sz
+                              ? 'bg-sky-600 text-white'
+                              : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          {sz}px
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {/* BOARD BACKGROUNDS & ALL PAGES */}
+                {activeSubPanel === 'board' && (
+                  <>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {BACKGROUNDS.map((bg) => (
+                        <button
+                          key={bg.id}
+                          type="button"
+                          onClick={() => onChangeBackground(bg.id)}
+                          className={`flex flex-col items-center gap-1 rounded-lg p-1.5 text-[10px] font-medium transition-colors ${
+                            activePage.background === bg.id
+                              ? 'bg-sky-600/30 text-white ring-1 ring-sky-400'
+                              : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          <span
+                            style={{ backgroundColor: bg.swatch }}
+                            className="h-6 w-full rounded border border-white/20"
+                          />
+                          <span className="w-full truncate text-center">
+                            {bg.label.split(' ')[0]}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-slate-300">
+                        Switch Pages
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onDuplicatePage}
+                        className="flex h-7 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] font-medium text-slate-200 hover:bg-white/15"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>Duplicate Page</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {pages.map((p, idx) => (
+                        <div
+                          key={p.id}
+                          className={`flex items-center rounded-lg border text-xs ${
+                            idx === activePageIndex
+                              ? 'border-sky-400 bg-sky-600/30 text-white'
+                              : 'border-white/10 bg-white/5 text-slate-300'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectPage(idx)}
+                            className="font-mono-tabular px-2.5 py-1.5 font-semibold"
+                          >
+                            {idx + 1}
+                          </button>
+                          {pages.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => onDeletePage(idx)}
+                              aria-label={`Delete page ${idx + 1}`}
+                              className="pr-1.5 text-slate-400 hover:text-rose-400"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {/* EXPORT NOTES */}
+                {activeSubPanel === 'export' && (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => {
+                        onExportPDF();
+                        collapseMenu(250);
+                      }}
+                      className="flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      <FileDown className="h-4 w-4 shrink-0" />
+                      <span>
+                        PDF ({pages.length} Page{pages.length > 1 ? 's' : ''})
+                      </span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setConfirmClear(false)}
-                      className="rounded-lg bg-white/10 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/15"
+                      disabled={isExporting}
+                      onClick={() => {
+                        onExportPNG();
+                        collapseMenu(250);
+                      }}
+                      className="flex items-center justify-center gap-2 rounded-xl bg-white/10 px-3 py-2.5 text-xs font-semibold text-slate-100 hover:bg-white/15 disabled:opacity-50"
                     >
-                      Cancel
+                      <ImageDown className="h-4 w-4 shrink-0" />
+                      <span>Current Page PNG</span>
                     </button>
                   </div>
                 )}
               </div>
-            </div>
-          )}
-
-          {/* SHAPES & MATHS TOOLS POPOVER */}
-          {openPopover === 'shapes' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">
-                  Shapes &amp; Maths Tools
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setOpenPopover(null)}
-                  className="rounded-md p-1 text-slate-400 hover:bg-white/10"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="grid grid-cols-5 gap-1.5">
-                {SHAPE_TOOLS.map((sh) => (
-                  <button
-                    key={sh.id}
-                    type="button"
-                    onClick={() => {
-                      onChangeSettings({ tool: sh.id });
-                      setOpenPopover(null);
-                    }}
-                    title={sh.label}
-                    className={`flex flex-col items-center gap-1 rounded-lg py-2 text-[10px] font-medium transition-colors ${
-                      settings.tool === sh.id
-                        ? 'bg-sky-600 text-white'
-                        : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    {sh.icon}
-                    <span>{sh.label}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {PEN_COLORS.map((c) => (
-                  <button
-                    key={c.hex}
-                    type="button"
-                    onClick={() => onChangeSettings({ shapeColor: c.hex })}
-                    style={{ backgroundColor: c.hex }}
-                    className={`h-6 w-6 rounded-full border border-white/25 ${
-                      settings.shapeColor === c.hex
-                        ? 'scale-110 ring-2 ring-sky-400 ring-offset-1 ring-offset-slate-900'
-                        : ''
-                    }`}
-                  />
-                ))}
-              </div>
-              <div className="grid grid-cols-2 gap-1.5 border-t border-white/10 pt-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleRuler();
-                    setOpenPopover(null);
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors ${
-                    rulerVisible
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-white/5 text-slate-200 hover:bg-white/10'
-                  }`}
-                >
-                  <Ruler className="h-3.5 w-3.5" />
-                  <span>{rulerVisible ? 'Hide Ruler' : 'Maths Ruler'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeSettings({ showGridOverlay: !settings.showGridOverlay })
-                  }
-                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors ${
-                    settings.showGridOverlay
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-white/5 text-slate-200 hover:bg-white/10'
-                  }`}
-                >
-                  <Grid2x2 className="h-3.5 w-3.5" />
-                  <span>{settings.showGridOverlay ? 'Grid On' : 'Grid Overlay'}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* TEXT TOOL POPOVER */}
-          {openPopover === 'text' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">Text Style</span>
-                <button
-                  type="button"
-                  onClick={() => setOpenPopover(null)}
-                  className="rounded-md p-1 text-slate-400 hover:bg-white/10"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {PEN_COLORS.map((c) => (
-                  <button
-                    key={c.hex}
-                    type="button"
-                    onClick={() => onChangeSettings({ textColor: c.hex })}
-                    style={{ backgroundColor: c.hex }}
-                    className={`h-7 w-7 rounded-full border border-white/25 ${
-                      settings.textColor === c.hex
-                        ? 'scale-110 ring-2 ring-sky-400 ring-offset-1 ring-offset-slate-900'
-                        : ''
-                    }`}
-                  />
-                ))}
-              </div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {[18, 24, 32, 42].map((sz) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    onClick={() => onChangeSettings({ textSize: sz })}
-                    className={`font-mono-tabular rounded-lg py-1.5 text-xs font-semibold ${
-                      settings.textSize === sz
-                        ? 'bg-sky-600 text-white'
-                        : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    {sz}px
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* BOARD BACKGROUNDS, PAGES & INSTALL APP POPOVER */}
-          {openPopover === 'board' && (
-            <div className="space-y-3.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">
-                  Board, Pages &amp; App
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenPopover(null);
-                    setShowInstallHelp(false);
-                  }}
-                  className="rounded-md p-1 text-slate-400 hover:bg-white/10"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {/* Background Switcher */}
-              <div className="grid grid-cols-5 gap-1.5">
-                {BACKGROUNDS.map((bg) => (
-                  <button
-                    key={bg.id}
-                    type="button"
-                    onClick={() => onChangeBackground(bg.id)}
-                    className={`flex flex-col items-center gap-1 rounded-lg p-1.5 text-[10px] font-medium transition-colors ${
-                      activePage.background === bg.id
-                        ? 'bg-sky-600/30 text-white ring-1 ring-sky-400'
-                        : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    <span
-                      style={{ backgroundColor: bg.swatch }}
-                      className="h-6 w-full rounded border border-white/20"
-                    />
-                    <span className="w-full truncate text-center">
-                      {bg.label.split(' ')[0]}
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              {/* Multi-Page Controls */}
-              <div className="space-y-2 border-t border-white/10 pt-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-300">
-                    Pages ({activePageIndex + 1} / {pages.length})
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={onDuplicatePage}
-                      title="Duplicate current page"
-                      className="flex h-7 items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] font-medium text-slate-200 hover:bg-white/15"
-                    >
-                      <Copy className="h-3 w-3" />
-                      <span>Copy</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onAddPage}
-                      className="flex h-7 items-center gap-1 rounded-md bg-sky-600 px-2.5 text-[11px] font-semibold text-white hover:bg-sky-500"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>New Page</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="no-scrollbar flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
-                  {pages.map((p, idx) => (
-                    <div
-                      key={p.id}
-                      className={`flex items-center rounded-lg border text-xs ${
-                        idx === activePageIndex
-                          ? 'border-sky-400 bg-sky-600/30 text-white'
-                          : 'border-white/10 bg-white/5 text-slate-300'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onSelectPage(idx)}
-                        className="font-mono-tabular px-2.5 py-1.5 font-semibold"
-                      >
-                        {idx + 1}
-                      </button>
-                      {pages.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => onDeletePage(idx)}
-                          title="Delete page"
-                          aria-label={`Delete page ${idx + 1}`}
-                          className="pr-1.5 text-slate-400 hover:text-rose-400"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Install App Button (Hidden automatically when already installed in standalone mode) */}
-              {!isInstalled && (
-                <div className="space-y-2 border-t border-white/10 pt-2.5">
-                  <button
-                    type="button"
-                    onClick={handleInstallClick}
-                    className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
-                      isInstallable
-                        ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                        : 'bg-white/10 text-slate-100 hover:bg-white/15'
-                    }`}
-                  >
-                    <MonitorDown className="h-4 w-4 shrink-0" />
-                    <span>
-                      {isInstallable
-                        ? 'Install App'
-                        : isIOS
-                        ? 'Install App on iOS'
-                        : 'Install App (Android / Laptop)'}
-                    </span>
-                  </button>
-
-                  {showInstallHelp && (
-                    <p className="rounded-lg bg-white/5 px-2.5 py-2 text-[11px] leading-relaxed text-slate-300">
-                      {isIOS
-                        ? 'In Safari, tap Share at the bottom, then choose "Add to Home Screen".'
-                        : 'Open Teaching Pad in its own browser tab (Chrome, Edge, or Samsung Internet) and tap the install icon in the address bar or browser menu -> "Install App".'}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* EXPORT POPOVER */}
-          {openPopover === 'export' && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">
-                  Export Lecture Notes
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setOpenPopover(null)}
-                  className="rounded-md p-1 text-slate-400 hover:bg-white/10"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <button
-                type="button"
-                disabled={isExporting}
-                onClick={() => {
-                  onExportPDF();
-                  setOpenPopover(null);
-                }}
-                className="flex w-full items-center gap-2.5 rounded-xl bg-sky-600 px-3.5 py-2.5 text-left text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
-              >
-                <FileDown className="h-4 w-4 shrink-0" />
-                <span>
-                  Export All {pages.length} Page{pages.length > 1 ? 's' : ''} as PDF
-                </span>
-              </button>
-              <button
-                type="button"
-                disabled={isExporting}
-                onClick={() => {
-                  onExportPNG();
-                  setOpenPopover(null);
-                }}
-                className="flex w-full items-center gap-2.5 rounded-xl bg-white/10 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-100 hover:bg-white/15 disabled:opacity-50"
-              >
-                <ImageDown className="h-4 w-4 shrink-0" />
-                <span>Export Current Page as PNG</span>
-              </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
-
-      {/* Main Semi-Transparent Draggable Pill Toolbar */}
-      <div className="flex items-center rounded-full border border-white/15 bg-slate-900/90 px-1.5 py-1.5 text-white shadow-2xl backdrop-blur-md">
-        {/* Drag Handle */}
-        <button
-          type="button"
-          onPointerDown={handleDragStart}
-          onPointerMove={handleDragMove}
-          onPointerUp={(e) => handleDragEnd(e)}
-          onPointerCancel={(e) => handleDragEnd(e)}
-          title="Drag toolbar anywhere"
-          aria-label="Drag toolbar"
-          className="flex h-10 w-7 shrink-0 cursor-grab items-center justify-center rounded-full text-slate-400 hover:text-white active:cursor-grabbing"
-        >
-          <GripVertical className="h-4 w-4" />
-        </button>
-
-        {/* Horizontally scrollable inner tool strip for narrow phone screens */}
-        <div className="no-scrollbar flex items-center gap-0.5 overflow-x-auto px-0.5">
-          {/* Select / Move */}
-          <button
-            type="button"
-            onClick={() => {
-              onChangeSettings({ tool: 'select' });
-              setOpenPopover(null);
-            }}
-            title="Select, Move & Resize Images/Text"
-            aria-label="Select tool"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              settings.tool === 'select'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <MousePointer2 className="h-4 w-4" />
-          </button>
-
-          {/* Smooth Pen */}
-          <button
-            type="button"
-            onClick={() => selectToolWithPopover('pen', 'pen')}
-            title={`Smooth Pen (${Math.round(settings.penSize)}px) — tap again for size & color`}
-            aria-label="Pen tool"
-            className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              settings.tool === 'pen'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <PenTool className="h-4 w-4" />
-            <span
-              style={{ backgroundColor: settings.penColor }}
-              className="absolute bottom-1.5 right-1.5 h-2.5 w-2.5 rounded-full ring-1 ring-white"
-            />
-          </button>
-
-          {/* Graphite Pencil */}
-          <button
-            type="button"
-            onClick={() => selectToolWithPopover('pencil', 'pencil')}
-            title={`Pencil (${Math.round(settings.pencilSize)}px) — tap again for size & color`}
-            aria-label="Pencil tool"
-            className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              settings.tool === 'pencil'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Pencil className="h-4 w-4" />
-            <span
-              style={{ backgroundColor: settings.pencilColor }}
-              className="absolute bottom-1.5 right-1.5 h-2.5 w-2.5 rounded-full ring-1 ring-white"
-            />
-          </button>
-
-          {/* Highlighter */}
-          <button
-            type="button"
-            onClick={() => selectToolWithPopover('highlighter', 'highlighter')}
-            title={`Highlighter (${Math.round(settings.highlighterSize)}px) — tap again for size & color`}
-            aria-label="Highlighter tool"
-            className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              settings.tool === 'highlighter'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Highlighter className="h-4 w-4" />
-            <span
-              style={{ backgroundColor: settings.highlighterColor }}
-              className="absolute bottom-1.5 right-1.5 h-2.5 w-2.5 rounded-full ring-1 ring-slate-900"
-            />
-          </button>
-
-          {/* Fading Laser Pointer */}
-          <button
-            type="button"
-            onClick={() => selectToolWithPopover('laser', 'laser')}
-            title="Fading Laser Pointer (disappears in 2s)"
-            aria-label="Laser pointer"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              settings.tool === 'laser'
-                ? 'bg-rose-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Crosshair className="h-4 w-4" />
-          </button>
-
-          {/* Eraser */}
-          <button
-            type="button"
-            onClick={() => selectToolWithPopover('eraser', 'eraser')}
-            title={`Eraser (${Math.round(settings.eraserSize)}px) — tap again for size, mode & clear`}
-            aria-label="Eraser tool"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              settings.tool === 'eraser'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Eraser className="h-4 w-4" />
-          </button>
-
-          {/* Shapes & Maths Tools */}
-          <button
-            type="button"
-            onClick={() => setOpenPopover((p) => (p === 'shapes' ? null : 'shapes'))}
-            title="Shapes, Maths Ruler & Grid"
-            aria-label="Shapes and math tools"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              isShapeActive || openPopover === 'shapes' || rulerVisible
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Shapes className="h-4 w-4" />
-          </button>
-
-          {/* Text Tool */}
-          <button
-            type="button"
-            onClick={() => selectToolWithPopover('text', 'text')}
-            title="Text Tool (tap again for size & color)"
-            aria-label="Text tool"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              settings.tool === 'text'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Type className="h-4 w-4" />
-          </button>
-
-          <div className="mx-1 h-5 w-px shrink-0 bg-white/20" />
-
-          {/* Prominent Easy-to-Tap Undo (Step Back) & Redo Buttons */}
-          <button
-            type="button"
-            disabled={!canUndo}
-            onClick={onUndo}
-            title={
-              canUndo
-                ? `Undo · Step Back (${undoCount} step${undoCount > 1 ? 's' : ''}) [Ctrl+Z]`
-                : 'Undo (Ctrl+Z)'
-            }
-            aria-label="Undo step back"
-            className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 active:scale-95 disabled:bg-transparent disabled:text-slate-500 disabled:opacity-45"
-          >
-            <Undo2 className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            disabled={!canRedo}
-            onClick={onRedo}
-            title={
-              canRedo
-                ? `Redo (${redoCount} step${redoCount > 1 ? 's' : ''}) [Ctrl+Y]`
-                : 'Redo (Ctrl+Y)'
-            }
-            aria-label="Redo"
-            className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 active:scale-95 disabled:bg-transparent disabled:text-slate-500 disabled:opacity-45"
-          >
-            <Redo2 className="h-4 w-4" />
-          </button>
-
-          <div className="mx-1 h-5 w-px shrink-0 bg-white/20" />
-
-          {/* Split-Screen Toggle */}
-          <button
-            type="button"
-            onClick={onToggleSplitScreen}
-            title={
-              splitScreen
-                ? 'Switch to Single Full Whiteboard'
-                : 'Open Double Window (Split-Screen)'
-            }
-            aria-label="Toggle split screen"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              splitScreen
-                ? 'bg-emerald-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Columns2 className="h-4 w-4" />
-          </button>
-
-          {/* Import File */}
-          <button
-            type="button"
-            onClick={onOpenImport}
-            title="Import PDF, Image, Word, Excel, or PowerPoint"
-            aria-label="Import file"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-slate-200 hover:bg-white/10"
-          >
-            <FolderOpen className="h-4 w-4" />
-          </button>
-
-          {/* Backgrounds, Pages & App Install Menu */}
-          <button
-            type="button"
-            onClick={() => setOpenPopover((p) => (p === 'board' ? null : 'board'))}
-            title="Board Backgrounds, Pages & Install App"
-            aria-label="Board backgrounds, pages and app menu"
-            className={`flex h-10 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-semibold transition-colors ${
-              openPopover === 'board'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Layers className="h-4 w-4" />
-            <span className="font-mono-tabular">
-              {activePageIndex + 1}/{pages.length}
-            </span>
-          </button>
-
-          {/* Quick Prev / Next / Add Page */}
-          <button
-            type="button"
-            disabled={activePageIndex === 0}
-            onClick={() => onSelectPage(activePageIndex - 1)}
-            title="Previous page"
-            aria-label="Previous page"
-            className="hidden h-9 w-8 shrink-0 items-center justify-center rounded-full text-slate-300 hover:bg-white/10 disabled:opacity-30 sm:flex"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (activePageIndex < pages.length - 1) {
-                onSelectPage(activePageIndex + 1);
-              } else {
-                onAddPage();
-              }
-            }}
-            title={activePageIndex < pages.length - 1 ? 'Next page' : 'Add new blank page'}
-            aria-label={
-              activePageIndex < pages.length - 1 ? 'Next page' : 'Add new blank page'
-            }
-            className="flex h-9 w-8 shrink-0 items-center justify-center rounded-full text-slate-200 hover:bg-white/10"
-          >
-            {activePageIndex < pages.length - 1 ? (
-              <ChevronRight className="h-4 w-4" />
-            ) : (
-              <Plus className="h-4 w-4" />
-            )}
-          </button>
-
-          <div className="mx-1 h-5 w-px shrink-0 bg-white/15" />
-
-          {/* Export Notes */}
-          <button
-            type="button"
-            onClick={() => setOpenPopover((p) => (p === 'export' ? null : 'export'))}
-            title="Export Notes as PDF or PNG"
-            aria-label="Export notes"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              openPopover === 'export'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-200 hover:bg-white/10'
-            }`}
-          >
-            <Download className="h-4 w-4" />
-          </button>
-
-          {/* Direct 1-Click Install App button on toolbar when browser install prompt is ready */}
-          {isInstallable && !isInstalled && (
-            <button
-              type="button"
-              onClick={onInstallApp}
-              title="Install Teaching Pad as a standalone app"
-              aria-label="Install app"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-600/25 text-emerald-300 transition-colors hover:bg-emerald-600 hover:text-white"
-            >
-              <MonitorDown className="h-4 w-4" />
-            </button>
-          )}
-
-          {/* Record Lecture */}
-          <button
-            type="button"
-            onClick={onOpenRecordingModal}
-            title="Record Lecture (Board, Audio, Webcam PiP)"
-            aria-label="Record lecture"
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors ${
-              isRecording
-                ? 'bg-rose-600 text-white'
-                : 'text-rose-400 hover:bg-rose-500/20 hover:text-rose-300'
-            }`}
-          >
-            <Video className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* 1-Tap Minimize / Collapse Toolbar */}
-        <button
-          type="button"
-          onClick={() => {
-            setOpenPopover(null);
-            setCollapsed(true);
-          }}
-          title="Minimize toolbar to a single floating icon"
-          aria-label="Minimize toolbar"
-          className="ml-0.5 flex h-10 w-9 shrink-0 items-center justify-center rounded-full text-slate-400 hover:bg-white/10 hover:text-white"
-        >
-          <Minimize2 className="h-4 w-4" />
-        </button>
-      </div>
     </div>
   );
 };

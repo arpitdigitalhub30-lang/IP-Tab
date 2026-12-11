@@ -1,0 +1,12 @@
+{
+  "appId": "com.teachingpad.app",
+  "appName": "Teaching Pad",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": true
+  }
+}
