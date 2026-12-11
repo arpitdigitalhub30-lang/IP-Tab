@@ -1,0 +1,223 @@
+export type ToolType =
+  | 'pen'
+  | 'pencil'
+  | 'highlighter'
+  | 'laser'
+  | 'eraser'
+  | 'text'
+  | 'select'
+  | 'line'
+  | 'arrow'
+  | 'rect'
+  | 'circle'
+  | 'triangle';
+
+export type EraserMode = 'stroke' | 'area';
+
+export type BoardBackground =
+  | 'white'
+  | 'blackboard'
+  | 'chalkboard'
+  | 'grid'
+  | 'ruled';
+
+export interface InkPoint {
+  x: number;
+  y: number;
+  pressure?: number;
+}
+
+export interface StrokeItem {
+  id: string;
+  kind: 'stroke';
+  tool: 'pen' | 'pencil' | 'highlighter' | 'area-eraser';
+  color: string;
+  size: number;
+  points: InkPoint[];
+}
+
+export interface ShapeItem {
+  id: string;
+  kind: 'shape';
+  shape: 'line' | 'arrow' | 'rect' | 'circle' | 'triangle';
+  color: string;
+  size: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface TextItem {
+  id: string;
+  kind: 'text';
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  fontSize: number;
+}
+
+export interface ImageItem {
+  id: string;
+  kind: 'image';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  src: string;
+  label?: string;
+}
+
+export type CanvasElement = StrokeItem | ShapeItem | TextItem | ImageItem;
+
+export interface BoardPage {
+  id: string;
+  name: string;
+  background: BoardBackground;
+  elements: CanvasElement[];
+  undoStack: CanvasElement[][];
+  redoStack: CanvasElement[][];
+}
+
+export interface RulerState {
+  visible: boolean;
+  x: number;
+  y: number;
+  angle: number; // degrees
+  length: number;
+}
+
+export interface LaserTrailPoint {
+  x: number;
+  y: number;
+  timestamp: number;
+}
+
+export interface LaserStroke {
+  id: string;
+  color: string;
+  points: LaserTrailPoint[];
+}
+
+export interface ToolSettings {
+  tool: ToolType;
+  penColor: string;
+  penSize: number;
+  pencilColor: string;
+  pencilSize: number;
+  highlighterColor: string;
+  highlighterSize: number;
+  laserColor: string;
+  eraserMode: EraserMode;
+  eraserSize: number;
+  shapeColor: string;
+  shapeSize: number;
+  textColor: string;
+  textSize: number;
+  palmRejection: boolean; // Pen-only mode for S-Pen
+  showGridOverlay: boolean;
+}
+
+export interface RecordingConfig {
+  recordBoard: boolean;
+  recordAudio: boolean;
+  includeWebcam: boolean;
+  captureSource: 'screen' | 'canvas';
+}
+
+export type ImportedResource =
+  | {
+      type: 'image';
+      name: string;
+      src: string;
+      naturalWidth: number;
+      naturalHeight: number;
+    }
+  | {
+      type: 'pdf';
+      name: string;
+      data: Uint8Array;
+      numPages: number;
+    }
+  | {
+      type: 'docx';
+      name: string;
+      sanitizedHtml: string;
+    }
+  | {
+      type: 'xlsx';
+      name: string;
+      sheets: Array<{ name: string; rows: string[][] }>;
+    }
+  | {
+      type: 'pptx';
+      name: string;
+      slides: Array<{
+        index: number;
+        title: string;
+        bullets: string[];
+        images: string[];
+      }>;
+    }
+  | {
+      type: 'image-deck';
+      name: string;
+      slides: Array<{ name: string; src: string }>;
+    };
+
+export const PEN_COLORS = [
+  { name: 'Ink Black', hex: '#0F172A' },
+  { name: 'Chalk White', hex: '#F8FAFC' },
+  { name: 'Royal Blue', hex: '#2563EB' },
+  { name: 'Crimson Red', hex: '#DC2626' },
+  { name: 'Emerald', hex: '#059669' },
+  { name: 'Amber Gold', hex: '#D97706' },
+  { name: 'Violet', hex: '#7C3AED' },
+  { name: 'Sky Cyan', hex: '#0284C7' },
+] as const;
+
+export const HIGHLIGHTER_COLORS = [
+  { name: 'Sunny Yellow', hex: '#FDE047' },
+  { name: 'Mint Green', hex: '#6EE7B7' },
+  { name: 'Sky Blue', hex: '#7DD3FC' },
+  { name: 'Rose Pink', hex: '#F9A8D4' },
+  { name: 'Soft Orange', hex: '#FDBA74' },
+] as const;
+
+export const PEN_SIZES = [
+  { label: 'Fine', value: 2.5 },
+  { label: 'Medium', value: 4.5 },
+  { label: 'Bold', value: 7.5 },
+  { label: 'Marker', value: 12 },
+] as const;
+
+export const HIGHLIGHTER_SIZES = [
+  { label: 'Slim', value: 16 },
+  { label: 'Wide', value: 26 },
+  { label: 'Broad', value: 38 },
+] as const;
+
+export const BACKGROUNDS: Array<{
+  id: BoardBackground;
+  label: string;
+  swatch: string;
+  isDark: boolean;
+}> = [
+  { id: 'white', label: 'Plain White', swatch: '#FFFFFF', isDark: false },
+  { id: 'blackboard', label: 'Blackboard', swatch: '#111827', isDark: true },
+  { id: 'chalkboard', label: 'Green Chalk', swatch: '#143B2B', isDark: true },
+  { id: 'grid', label: 'Maths Grid', swatch: '#F8FAFC', isDark: false },
+  { id: 'ruled', label: 'Ruled Lines', swatch: '#FFFDF7', isDark: false },
+];
+
+export function createBlankPage(index: number, background: BoardBackground = 'white'): BoardPage {
+  return {
+    id: `page-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name: `Page ${index}`,
+    background,
+    elements: [],
+    undoStack: [],
+    redoStack: [],
+  };
+}

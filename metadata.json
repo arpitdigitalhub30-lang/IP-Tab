@@ -1,0 +1,6 @@
+{
+  "name": "Teaching Pad",
+  "description": "Fast, ultra-responsive interactive flat panel whiteboard for S-Pen, touch, and desktop teaching with split-screen document annotation, snip-to-board, math tools, and lecture recording.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
