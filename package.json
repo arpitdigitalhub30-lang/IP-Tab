@@ -14,7 +14,7 @@
     "lint": "tsc --noEmit",
     "electron:start": "npm run build && electron .",
     "electron:build": "npm run build && electron-builder",
-    "build:win": "npm run build && electron-builder --win nsis"
+    "build:win": "npm run build && electron-builder --win nsis --publish never"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.1",
@@ -54,6 +54,7 @@
   "build": {
     "appId": "com.sanviboard.app",
     "productName": "SanviBoard",
+    "publish": null,
     "directories": {
       "output": "release"
     },
