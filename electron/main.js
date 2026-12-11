@@ -7,8 +7,8 @@ const __dirname = path.dirname(__filename);
 
 function createWindow() {
   const mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
+    width: 1280,
+    height: 800,
     minWidth: 800,
     minHeight: 600,
     title: 'Teaching Pad',
