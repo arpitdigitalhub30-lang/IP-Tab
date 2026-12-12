@@ -121,11 +121,50 @@ export interface ToolSettings {
   showGridOverlay: boolean;
 }
 
+export type VideoAspectRatio = '16:9' | '9:16';
+
+export type SetupModalMode = 'record' | 'live';
+
+export type VoiceFilterId =
+  | 'original'
+  | 'clear-vocals'
+  | 'studio-mic'
+  | 'sound-sharpener'
+  | 'deep-clear'
+  | 'bass-mic'
+  | 'live-stage'
+  | 'echo';
+
+export interface VoiceFilterPreset {
+  id: VoiceFilterId;
+  label: string;
+  subtitle: string;
+}
+
+export const VOICE_FILTERS: VoiceFilterPreset[] = [
+  { id: 'original', label: 'Original', subtitle: 'Clean natural voice' },
+  { id: 'clear-vocals', label: 'Clear Vocals', subtitle: 'Crisp teaching presence' },
+  { id: 'studio-mic', label: 'Studio Mic', subtitle: 'Warm broadcast punch' },
+  { id: 'sound-sharpener', label: 'Sound Sharpener', subtitle: 'Distant mic clarity' },
+  { id: 'deep-clear', label: 'Deep & Clear', subtitle: 'Rich bass + crisp air' },
+  { id: 'bass-mic', label: 'Bass Mic', subtitle: 'Deeper, fuller tone' },
+  { id: 'live-stage', label: 'Live Stage', subtitle: 'Classroom ambience' },
+  { id: 'echo', label: 'Echo', subtitle: 'Light hall echo' },
+];
+
 export interface RecordingConfig {
   recordBoard: boolean;
   recordAudio: boolean;
   includeWebcam: boolean;
   captureSource: 'screen' | 'canvas';
+  aspectRatio: VideoAspectRatio;
+  micDeviceId: string;
+  micGroup: 'builtin' | 'external';
+  micLabel: string;
+  noiseReduction: boolean;
+  echoCancellation: boolean;
+  voiceClarityBoost: boolean;
+  voiceFilter: VoiceFilterId;
 }
 
 export type ImportedResource =

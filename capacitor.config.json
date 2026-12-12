@@ -2,11 +2,14 @@
   "appId": "com.sanviboard.app",
   "appName": "SanviBoard",
   "webDir": "dist",
+  "backgroundColor": "#0B132B",
   "server": {
     "androidScheme": "https"
   },
   "android": {
+    "backgroundColor": "#0B132B",
     "allowMixedContent": true,
+    "webContentsDebuggingEnabled": true,
     "captureInput": true
   }
 }

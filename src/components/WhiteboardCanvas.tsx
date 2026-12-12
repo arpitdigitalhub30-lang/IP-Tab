@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Move, Trash2 } from 'lucide-react';
+import { Move, RotateCw, Trash2 } from 'lucide-react';
 import type {
   BoardBackground,
   CanvasElement,
@@ -31,6 +31,7 @@ import {
   snapPointToRuler,
   type CanvasViewport,
 } from '../utils/canvasRender';
+import { rotateImageDataUrl90 } from '../utils/imageProcessor';
 import { MathsRuler } from './MathsRuler';
 
 const MIN_ZOOM = 0.5;
@@ -69,6 +70,7 @@ interface WhiteboardCanvasProps {
   onDeleteElement: (id: string) => void;
   selectedId: string | null;
   onSelectId: (id: string | null) => void;
+  onZoomChange?: (zoomPct: number) => void;
 }
 
 interface TextDraft {
@@ -93,6 +95,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       onDeleteElement,
       selectedId,
       onSelectId,
+      onZoomChange,
     },
     ref
   ) {
@@ -112,10 +115,14 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     const spacePressedRef = useRef(false);
     const [isPanning, setIsPanning] = useState(false);
 
-    const applyView = useCallback((next: CanvasViewport) => {
-      viewRef.current = next;
-      setView(next);
-    }, []);
+    const applyView = useCallback(
+      (next: CanvasViewport) => {
+        viewRef.current = next;
+        setView(next);
+        onZoomChange?.(Math.round(next.scale * 100));
+      },
+      [onZoomChange]
+    );
 
     const resetViewport = useCallback(() => {
       applyView({ scale: 1, x: 0, y: 0 });
@@ -1249,6 +1256,37 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       };
     };
 
+    const [rotatingImageId, setRotatingImageId] = useState<string | null>(null);
+
+    const handleRotateImage = async (imgItem: ImageItem) => {
+      if (rotatingImageId) return;
+      setRotatingImageId(imgItem.id);
+      try {
+        const rotated = await rotateImageDataUrl90(imgItem.src);
+        const cx = imgItem.x + imgItem.width / 2;
+        const cy = imgItem.y + imgItem.height / 2;
+        const nextW = imgItem.height;
+        const nextH = imgItem.width;
+        const nextX = Math.round(cx - nextW / 2);
+        const nextY = Math.round(cy - nextH / 2);
+        onUpdateElement(
+          imgItem.id,
+          {
+            src: rotated.dataUrl,
+            x: nextX,
+            y: nextY,
+            width: nextW,
+            height: nextH,
+          },
+          true
+        );
+      } catch {
+        // ignore if image fails to rotate
+      } finally {
+        setRotatingImageId(null);
+      }
+    };
+
     const selectedElement = elements.find((el) => el.id === selectedId);
     const dark = isDarkBackground(background);
     const zoomPct = Math.round(view.scale * 100);
@@ -1311,11 +1349,26 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             className="pointer-events-none absolute z-10 rounded-sm ring-2 ring-sky-500"
           >
             {/* Top floating action bar for selected image */}
-            <div className="pointer-events-auto absolute -top-10 left-0 flex items-center gap-1 rounded-lg bg-slate-900/90 px-2 py-1 text-xs font-medium text-white shadow-lg backdrop-blur">
+            <div className="pointer-events-auto absolute -top-10 left-0 flex items-center gap-1 rounded-lg bg-slate-900/90 px-2 py-1 text-xs font-medium text-white shadow-lg backdrop-blur whitespace-nowrap">
               <Move className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-              <span className="max-w-[140px] truncate">
+              <span className="max-w-[120px] truncate">
                 {selectedElement.label || 'Image'}
               </span>
+              <button
+                type="button"
+                disabled={rotatingImageId === selectedElement.id}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleRotateImage(selectedElement);
+                }}
+                className="ml-1 inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
+                title="Rotate image 90° clockwise"
+                aria-label="Rotate 90 degrees"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                <span>Rotate 90°</span>
+              </button>
               <button
                 type="button"
                 onPointerDown={(e) => e.stopPropagation()}
@@ -1324,7 +1377,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
                   onDeleteElement(selectedElement.id);
                   onSelectId(null);
                 }}
-                className="ml-1 rounded p-1 text-rose-400 hover:bg-white/10 hover:text-rose-300"
+                className="rounded p-1 text-rose-400 hover:bg-white/10 hover:text-rose-300"
                 title="Delete image"
                 aria-label="Delete image"
               >

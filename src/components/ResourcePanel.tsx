@@ -18,6 +18,7 @@ import {
   PenTool,
   Play,
   Presentation,
+  RotateCw,
   Scissors,
   SendToBack,
   Sparkles,
@@ -32,6 +33,7 @@ import {
 import type { ImportedResource, StrokeItem } from '../types/board';
 import { drawSmoothStroke } from '../utils/canvasRender';
 import { pdfjsLib } from '../utils/fileParsers';
+import { rotateImageDataUrl90 } from '../utils/imageProcessor';
 import {
   exportStudyResultAsPDF,
   exportStudyResultAsPNG,
@@ -71,9 +73,11 @@ interface ResourcePanelProps {
   onImportFiles: (files: FileList | File[]) => void;
   onLoadYouTubeUrl: (url: string) => void;
   onOpenAiImport?: () => void;
+  onUpdateResource?: (next: ImportedResource) => void;
   onSnipToBoard: (dataUrl: string, width: number, height: number, label: string) => void;
   onToast: (message: string) => void;
   isLoading: boolean;
+  loadingMessage?: string;
 }
 
 interface SnipRect {
@@ -88,9 +92,11 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
   onImportFiles,
   onLoadYouTubeUrl,
   onOpenAiImport,
+  onUpdateResource,
   onSnipToBoard,
   onToast,
   isLoading,
+  loadingMessage,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const slideImagesInputRef = useRef<HTMLInputElement>(null);
@@ -137,6 +143,8 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
   const [aiCollapsedIds, setAiCollapsedIds] = useState<Set<string>>(() => new Set());
   const [aiShowAllAnswers, setAiShowAllAnswers] = useState<boolean>(false);
   const [aiExporting, setAiExporting] = useState<boolean>(false);
+  const [isRotatingImage, setIsRotatingImage] = useState<boolean>(false);
+  const skipNextResourceResetRef = useRef<boolean>(false);
 
   // Annotations keyed by page/slide/sheet key
   const [annotationsByKey, setAnnotationsByKey] = useState<Record<string, StrokeItem[]>>({});
@@ -304,6 +312,11 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
 
   // Reset pagination, zoom, and video controls when resource changes
   useEffect(() => {
+    if (skipNextResourceResetRef.current) {
+      skipNextResourceResetRef.current = false;
+      needsAutoCenterRef.current = true;
+      return;
+    }
     setPageNum(1);
     setSheetIdx(0);
     setAnnotationsByKey({});
@@ -1028,6 +1041,42 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
     }
   };
 
+  // One-tap Rotate 90° clockwise for sideways imported test-paper photos in Split-Screen Viewer
+  const handleRotateViewerImage = async () => {
+    if (!resource || !onUpdateResource || isRotatingImage) return;
+    if (resource.type !== 'image' && resource.type !== 'image-deck') return;
+    setIsRotatingImage(true);
+    try {
+      if (resource.type === 'image') {
+        const rotated = await rotateImageDataUrl90(resource.src);
+        skipNextResourceResetRef.current = true;
+        onUpdateResource({
+          ...resource,
+          src: rotated.dataUrl,
+          naturalWidth: rotated.width,
+          naturalHeight: rotated.height,
+        });
+      } else if (resource.type === 'image-deck') {
+        const idx = pageNum - 1;
+        const target = resource.slides[idx];
+        if (!target) return;
+        const rotated = await rotateImageDataUrl90(target.src);
+        const nextSlides = resource.slides.map((s, i) =>
+          i === idx ? { ...s, src: rotated.dataUrl } : s
+        );
+        skipNextResourceResetRef.current = true;
+        onUpdateResource({
+          ...resource,
+          slides: nextSlides,
+        });
+      }
+    } catch {
+      onToast('Could not rotate image');
+    } finally {
+      setIsRotatingImage(false);
+    }
+  };
+
   const handleYouTubeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!youtubeInput.trim()) return;
@@ -1104,7 +1153,7 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".pdf,.docx,.xlsx,.csv,.pptx,.mp4,.webm,.mov,video/*,image/*"
+        accept=".pdf,.docx,.xlsx,.csv,.pptx,.mp4,.webm,.mov,.heic,.heif,video/*,image/*"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -1117,7 +1166,7 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
         ref={slideImagesInputRef}
         type="file"
         multiple
-        accept=".pdf,image/*"
+        accept=".pdf,.heic,.heif,image/*"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -1294,6 +1343,21 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
                   <span>Snip</span>
                 </button>
 
+                {(resource.type === 'image' || resource.type === 'image-deck') &&
+                  onUpdateResource && (
+                    <button
+                      type="button"
+                      disabled={isRotatingImage}
+                      onClick={handleRotateViewerImage}
+                      title="Rotate photo 90° clockwise"
+                      aria-label="Rotate 90 degrees"
+                      className="flex h-8 items-center gap-1 rounded-lg bg-slate-100 px-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-200 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      <span>Rotate 90°</span>
+                    </button>
+                  )}
+
                 {(resource.type === 'image' ||
                   resource.type === 'pdf' ||
                   resource.type === 'image-deck' ||
@@ -1425,7 +1489,9 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
           {isLoading ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 text-slate-500">
               <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-sky-600" />
-              <p className="text-sm font-medium">Loading study resource...</p>
+              <p className="text-sm font-medium">
+                {loadingMessage || 'Loading study resource...'}
+              </p>
             </div>
           ) : !resource ? (
             /* Clean Empty Dropzone with File Import + YouTube Link Input */
@@ -1495,7 +1561,7 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
                   </div>
                   <div className="flex items-center gap-1.5 rounded-lg bg-slate-50 px-2.5 py-2">
                     <ImageIcon className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-                    <span>JPG / PNG</span>
+                    <span>JPG / HEIC</span>
                   </div>
                   <div className="flex items-center gap-1.5 rounded-lg bg-slate-50 px-2.5 py-2">
                     <FileText className="h-3.5 w-3.5 shrink-0 text-blue-600" />

@@ -1,11 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { GripHorizontal, GripVertical, WifiOff } from 'lucide-react';
+import {
+  Camera,
+  GripHorizontal,
+  GripVertical,
+  Radio,
+  RefreshCw,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { FloatingToolbar } from './components/FloatingToolbar';
 import { RecordingIndicator } from './components/RecordingIndicator';
 import { RecordingModal } from './components/RecordingModal';
 import { ResourcePanel } from './components/ResourcePanel';
 import { StudyImportModal } from './components/StudyImportModal';
 import { WebcamPiP } from './components/WebcamPiP';
+import { SanviLogoMark, WelcomeSplash } from './components/WelcomeSplash';
 import {
   WhiteboardCanvas,
   type WhiteboardCanvasHandle,
@@ -21,11 +30,15 @@ import {
   type ImportedResource,
   type RecordingConfig,
   type RulerState,
+  type SetupModalMode,
   type ToolSettings,
+  type VoiceFilterId,
 } from './types/board';
+import { buildMicConstraints, VoiceAudioProcessor } from './utils/audioProcessor';
 import { isDarkBackground } from './utils/canvasRender';
 import { exportAllPagesAsPDF, exportCurrentPageAsPNG } from './utils/exportBoard';
 import { parseImportedFiles, parseYouTubeUrl } from './utils/fileParsers';
+import { isHeicFile } from './utils/imageProcessor';
 
 function pickSupportedMimeType(hasVideo: boolean): { mimeType: string; ext: string } {
   const videoCandidates = [
@@ -104,8 +117,13 @@ export default function App() {
   // Resource viewer & AI Universal Study Import state
   const [resource, setResource] = useState<ImportedResource | null>(null);
   const [isLoadingResource, setIsLoadingResource] = useState<boolean>(false);
+  const [resourceLoadingMessage, setResourceLoadingMessage] = useState<string>(
+    'Loading study resource...'
+  );
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [zoomPct, setZoomPct] = useState<number>(100);
+  const [showWelcomeSplash, setShowWelcomeSplash] = useState<boolean>(true);
 
   // Transient toast message
   const [toast, setToast] = useState<string | null>(null);
@@ -127,21 +145,38 @@ export default function App() {
     typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
   const [recordingModalOpen, setRecordingModalOpen] = useState<boolean>(false);
+  const [setupModalMode, setSetupModalMode] = useState<SetupModalMode>('record');
   const [recordingError, setRecordingError] = useState<string | null>(null);
   const [recordingConfig, setRecordingConfig] = useState<RecordingConfig>({
     recordBoard: true,
     recordAudio: true,
     includeWebcam: false,
-    captureSource: supportsDisplayMedia ? 'screen' : 'canvas',
+    captureSource: 'canvas',
+    aspectRatio: '16:9',
+    micDeviceId: '',
+    micGroup: 'builtin',
+    micLabel: 'Phone Mic',
+    noiseReduction: true,
+    echoCancellation: true,
+    voiceClarityBoost: true,
+    voiceFilter: 'original',
   });
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [webcamStream, setWebcamStream] = useState<MediaStream | null>(null);
+  const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
 
   // YouTube Live Clean Full-Screen Mode & Standalone Face-Cam PiP state
   const [liveMode, setLiveMode] = useState<boolean>(false);
+  const [liveBannerVisible, setLiveBannerVisible] = useState<boolean>(false);
+  const liveBannerTimerRef = useRef<number | null>(null);
   const [liveWebcamStream, setLiveWebcamStream] = useState<MediaStream | null>(null);
+  const [cameraErrorModal, setCameraErrorModal] = useState<{
+    title: string;
+    message: string;
+  } | null>(null);
+  const [isRetryingCamera, setIsRetryingCamera] = useState<boolean>(false);
   const liveWebcamRef = useRef<MediaStream | null>(null);
   const enteredNativeFullscreenRef = useRef<boolean>(false);
 
@@ -149,6 +184,8 @@ export default function App() {
   const recordedChunksRef = useRef<Blob[]>([]);
   const activeStreamsRef = useRef<MediaStream[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioProcessorRef = useRef<VoiceAudioProcessor | null>(null);
+  const displayVideoRef = useRef<HTMLVideoElement | null>(null);
   const compositeRafRef = useRef<number | null>(null);
   const recordExtRef = useRef<string>('webm');
   const recordMimeRef = useRef<string>('video/webm');
@@ -182,32 +219,61 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
 
-  // Cleanup standalone live webcam on unmount
+  // Cleanup standalone live webcam and timers on unmount
   useEffect(() => {
     return () => {
       liveWebcamRef.current?.getTracks().forEach((t) => t.stop());
+      if (liveBannerTimerRef.current) {
+        window.clearTimeout(liveBannerTimerRef.current);
+      }
     };
   }, []);
 
-  // Toggle YouTube Live Clean Full-Screen Mode
+  const dismissLiveBanner = useCallback(() => {
+    setLiveBannerVisible(false);
+    if (liveBannerTimerRef.current) {
+      window.clearTimeout(liveBannerTimerRef.current);
+      liveBannerTimerRef.current = null;
+    }
+  }, []);
+
+  // Enter YouTube Live Clean Full-Screen Mode (called after user confirms Setup Modal)
+  const enterLiveMode = useCallback(async () => {
+    setRecordingModalOpen(false);
+    setLiveMode(true);
+    setSelectedId(null);
+    setLiveBannerVisible(true);
+    if (liveBannerTimerRef.current) {
+      window.clearTimeout(liveBannerTimerRef.current);
+    }
+    liveBannerTimerRef.current = window.setTimeout(() => {
+      setLiveBannerVisible(false);
+      liveBannerTimerRef.current = null;
+    }, 3000);
+
+    try {
+      const el = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen();
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        await el.webkitRequestFullscreen();
+      }
+    } catch {
+      // Still keep clean Live Mode active even if fullscreen is restricted in an iframe
+    }
+  }, []);
+
+  // Toggle Live Mode: opens Pre-Live Setup Modal before entering, or exits cleanly if already ON
   const handleToggleLiveMode = useCallback(async () => {
     if (!liveMode) {
-      setLiveMode(true);
-      setSelectedId(null);
-      try {
-        const el = document.documentElement as HTMLElement & {
-          webkitRequestFullscreen?: () => Promise<void> | void;
-        };
-        if (typeof el.requestFullscreen === 'function') {
-          await el.requestFullscreen();
-        } else if (typeof el.webkitRequestFullscreen === 'function') {
-          await el.webkitRequestFullscreen();
-        }
-      } catch {
-        // Still keep clean Live Mode active even if fullscreen is restricted in an iframe
-      }
+      setSetupModalMode('live');
+      setRecordingError(null);
+      setRecordingModalOpen(true);
     } else {
       setLiveMode(false);
+      dismissLiveBanner();
       enteredNativeFullscreenRef.current = false;
       try {
         if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
@@ -217,7 +283,56 @@ export default function App() {
         // ignore exitFullscreen errors
       }
     }
-  }, [liveMode]);
+  }, [dismissLiveBanner, liveMode]);
+
+  // Request mobile-friendly front camera stream for Face-Cam PiP
+  const startFaceCamStream = useCallback(async () => {
+    setIsRetryingCamera(true);
+    try {
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== 'function'
+      ) {
+        setCameraErrorModal({
+          title: 'Camera Unavailable',
+          message:
+            'Camera permission blocked or running inside an embedded preview. Open in a direct browser tab or allow Camera in App/Site Settings.',
+        });
+        return;
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: 'user',
+          width: { ideal: 320 },
+          height: { ideal: 320 },
+        },
+        audio: false,
+      });
+      liveWebcamRef.current = stream;
+      setLiveWebcamStream(stream);
+      setCameraErrorModal(null);
+    } catch (err) {
+      const errName = (err as { name?: string })?.name || '';
+      const isNoCamera = errName === 'NotFoundError' || errName === 'DevicesNotFoundError';
+      const isBusy = errName === 'NotReadableError' || errName === 'TrackStartError';
+      setCameraErrorModal({
+        title: isNoCamera
+          ? 'No Front Camera Detected'
+          : isBusy
+          ? 'Camera Is Busy'
+          : 'Camera Access Blocked',
+        message: isNoCamera
+          ? 'No front camera was found on this device. Connect a webcam or check App/Site Settings, then try again.'
+          : isBusy
+          ? 'Another app is currently using the camera. Close the other camera app and tap Retry Camera.'
+          : 'Camera permission blocked or running inside an embedded preview. Open in a direct browser tab or allow Camera in App/Site Settings.',
+      });
+    } finally {
+      setIsRetryingCamera(false);
+    }
+  }, []);
 
   // Toggle draggable Face-Cam (Webcam PiP) independently for YouTube Live classes
   const handleToggleFaceCam = useCallback(async () => {
@@ -230,21 +345,12 @@ export default function App() {
     }
 
     if (webcamStream) {
-      // If recording webcam is active, stop its visual preview only if not recording
+      // If recording webcam is active, keep recording stream intact
       return;
     }
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
-      liveWebcamRef.current = stream;
-      setLiveWebcamStream(stream);
-    } catch {
-      showToast('Camera permission denied or no webcam detected');
-    }
-  }, [liveMode, showToast, webcamStream]);
+    await startFaceCamStream();
+  }, [liveMode, showToast, startFaceCamStream, webcamStream]);
 
   // Recording timer
   useEffect(() => {
@@ -256,6 +362,10 @@ export default function App() {
   }, [isRecording, isPaused]);
 
   const activePage = pages[activePageIndex] || pages[0];
+  const activeBgRef = useRef<BoardBackground>(activePage.background);
+  useEffect(() => {
+    activeBgRef.current = activePage.background;
+  }, [activePage.background]);
 
   // Page mutation helpers
   const mutateActivePage = useCallback(
@@ -518,12 +628,17 @@ export default function App() {
     };
   }, [revokeResourceUrls]);
 
-  // Universal file import handler (PDF, Word, Excel, PPT, Images, Local Videos)
+  // Universal file import handler (PDF, Word, Excel, PPT, Images including HEIC/HEIF, Local Videos)
   const handleImportFiles = useCallback(
     async (files: FileList | File[]) => {
+      const fileArr = Array.from(files);
+      const hasHeic = fileArr.some((f) => isHeicFile(f));
+      setResourceLoadingMessage(hasHeic ? 'Converting photo...' : 'Loading study resource...');
       setIsLoadingResource(true);
       try {
-        const parsed = await parseImportedFiles(files);
+        const parsed = await parseImportedFiles(fileArr, (msg) =>
+          setResourceLoadingMessage(msg)
+        );
         // If importing a single image while in Single Board Mode, place directly on canvas!
         if (parsed.type === 'image' && !splitScreen) {
           placeImageOnBoard(parsed.src, parsed.naturalWidth, parsed.naturalHeight, parsed.name);
@@ -538,6 +653,7 @@ export default function App() {
         showToast((err as Error)?.message || 'Failed to import file');
       } finally {
         setIsLoadingResource(false);
+        setResourceLoadingMessage('Loading study resource...');
       }
     },
     [placeImageOnBoard, revokeResourceUrls, showToast, splitScreen]
@@ -636,16 +752,25 @@ export default function App() {
     dividerDraggingRef.current = false;
   };
 
-  // Cleanup all active recording streams
+  // Cleanup all active recording streams & Web Audio DSP chain
   const cleanupRecordingResources = useCallback(() => {
     if (compositeRafRef.current !== null) {
       cancelAnimationFrame(compositeRafRef.current);
       compositeRafRef.current = null;
     }
+    if (displayVideoRef.current) {
+      displayVideoRef.current.pause();
+      displayVideoRef.current.srcObject = null;
+      displayVideoRef.current = null;
+    }
     for (const s of activeStreamsRef.current) {
       s.getTracks().forEach((t) => t.stop());
     }
     activeStreamsRef.current = [];
+    if (audioProcessorRef.current) {
+      audioProcessorRef.current.dispose();
+      audioProcessorRef.current = null;
+    }
     if (audioCtxRef.current) {
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
@@ -653,6 +778,7 @@ export default function App() {
     setWebcamStream(null);
     setIsRecording(false);
     setIsPaused(false);
+    setIsMicMuted(false);
     setElapsedSeconds(0);
   }, []);
 
@@ -672,10 +798,34 @@ export default function App() {
     }
   }, [cleanupRecordingResources]);
 
-  // Start Smart Lecture Recording based on modal setup
+  // Real-time mid-recording mute/unmute
+  const handleToggleRecordingMute = useCallback(() => {
+    setIsMicMuted((prev) => {
+      const next = !prev;
+      audioProcessorRef.current?.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  // Real-time mid-recording voice filter switcher
+  const handleChangeLiveVoiceFilter = useCallback((nextFilter: VoiceFilterId) => {
+    setRecordingConfig((prev) => ({ ...prev, voiceFilter: nextFilter }));
+    audioProcessorRef.current?.setFilter(nextFilter);
+  }, []);
+
+  // Confirm Pre-Live Mode from Setup Modal
+  const handleConfirmLiveMode = useCallback(async () => {
+    await enterLiveMode();
+    if (recordingConfig.includeWebcam && !liveWebcamRef.current && !webcamStream) {
+      startFaceCamStream();
+    }
+  }, [enterLiveMode, recordingConfig.includeWebcam, startFaceCamStream, webcamStream]);
+
+  // Start Smart Lecture Recording based on Pre-Recording Studio Setup Modal
   const handleStartRecording = async () => {
     setRecordingError(null);
     const createdStreams: MediaStream[] = [];
+    let createdProcessor: VoiceAudioProcessor | null = null;
 
     try {
       let videoTrack: MediaStreamTrack | null = null;
@@ -690,7 +840,11 @@ export default function App() {
           setWebcamStream(camStream);
         } else {
           camStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+            video: {
+              facingMode: 'user',
+              width: { ideal: 320 },
+              height: { ideal: 320 },
+            },
             audio: false,
           });
           createdStreams.push(camStream);
@@ -698,19 +852,92 @@ export default function App() {
         }
       }
 
-      // 2. Microphone Audio (if toggled on)
+      // 2. Microphone Audio routed through real-time Web Audio API DSP chain
       if (recordingConfig.recordAudio) {
+        const audioConstraints = buildMicConstraints({
+          micDeviceId: recordingConfig.micDeviceId,
+          noiseReduction: recordingConfig.noiseReduction,
+          echoCancellation: recordingConfig.echoCancellation,
+          voiceClarityBoost: recordingConfig.voiceClarityBoost,
+        });
         micStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-          },
+          audio: audioConstraints,
           video: false,
         });
         createdStreams.push(micStream);
+
+        createdProcessor = new VoiceAudioProcessor(micStream, {
+          noiseReduction: recordingConfig.noiseReduction,
+          voiceClarityBoost: recordingConfig.voiceClarityBoost,
+          voiceFilter: recordingConfig.voiceFilter,
+        });
+        await createdProcessor.resume();
       }
 
-      // 3. Video Source: Screen Capture OR Direct Canvas Compositor OR Webcam-only
+      // Helper to composite source into exact 1920x1080 (16:9) or 1080x1920 (9:16) with zero stretching
+      const isPortrait916 = recordingConfig.aspectRatio === '9:16';
+      const compW = isPortrait916 ? 1080 : 1920;
+      const compH = isPortrait916 ? 1920 : 1080;
+
+      const drawFramedSource = (
+        ctx: CanvasRenderingContext2D,
+        source: CanvasImageSource,
+        srcW: number,
+        srcH: number
+      ) => {
+        if (srcW <= 0 || srcH <= 0) return;
+        if (isPortrait916) {
+          // Crop exact center 9:16 vertical window matching the on-screen 9:16 guide frame
+          const targetAspect = 9 / 16;
+          const srcAspect = srcW / srcH;
+          let sx = 0;
+          let sy = 0;
+          let sw = srcW;
+          let sh = srcH;
+          if (srcAspect > targetAspect) {
+            sw = srcH * targetAspect;
+            sx = (srcW - sw) / 2;
+          } else {
+            sh = srcW / targetAspect;
+            sy = (srcH - sh) / 2;
+          }
+          ctx.drawImage(source, sx, sy, sw, sh, 0, 0, compW, compH);
+        } else {
+          // Aspect-preserving proportional fit inside 1920x1080 (zero stretching)
+          const scale = Math.min(compW / srcW, compH / srcH);
+          const drawW = srcW * scale;
+          const drawH = srcH * scale;
+          const dx = (compW - drawW) / 2;
+          const dy = (compH - drawH) / 2;
+          ctx.drawImage(source, 0, 0, srcW, srcH, dx, dy, drawW, drawH);
+        }
+      };
+
+      const drawFaceCamOverlay = (ctx: CanvasRenderingContext2D) => {
+        const vid = webcamVideoRef.current;
+        if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+          const r = Math.round(Math.min(compW, compH) * 0.11);
+          const cx = compW - r - 32;
+          const cy = compH - r - 32;
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.closePath();
+          ctx.clip();
+          ctx.translate(cx + r, cy - r);
+          ctx.scale(-1, 1);
+          ctx.drawImage(vid, 0, 0, r * 2, r * 2);
+          ctx.restore();
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+          ctx.lineWidth = 4;
+          ctx.stroke();
+        }
+      };
+
+      // 3. Video Source: Exact-Ratio Screen Capture OR Direct Whiteboard Canvas Compositor OR Webcam-only
       if (recordingConfig.recordBoard) {
         if (recordingConfig.captureSource === 'screen' && supportsDisplayMedia) {
           const displayStream = await navigator.mediaDevices.getDisplayMedia({
@@ -718,20 +945,48 @@ export default function App() {
             audio: true,
           });
           createdStreams.push(displayStream);
-          videoTrack = displayStream.getVideoTracks()[0] || null;
+          const rawDisplayTrack = displayStream.getVideoTracks()[0] || null;
           displayAudioTracks = displayStream.getAudioTracks();
 
-          // Stop cleanly if user clicks browser's native "Stop sharing" banner
-          if (videoTrack) {
-            videoTrack.onended = () => {
+          if (rawDisplayTrack) {
+            rawDisplayTrack.onended = () => {
               handleStopRecording();
             };
+
+            // Composite Screen Capture into exact 1080x1920 (9:16) or 1920x1080 (16:9) without stretching
+            const hiddenVideo = document.createElement('video');
+            hiddenVideo.srcObject = new MediaStream([rawDisplayTrack]);
+            hiddenVideo.muted = true;
+            hiddenVideo.playsInline = true;
+            await hiddenVideo.play().catch(() => {});
+            displayVideoRef.current = hiddenVideo;
+
+            const compCanvas = document.createElement('canvas');
+            compCanvas.width = compW;
+            compCanvas.height = compH;
+            const compCtx = compCanvas.getContext('2d')!;
+
+            const drawDisplayFrame = () => {
+              compCtx.fillStyle = '#0F172A';
+              compCtx.fillRect(0, 0, compW, compH);
+              if (hiddenVideo.readyState >= 2 && hiddenVideo.videoWidth > 0) {
+                drawFramedSource(
+                  compCtx,
+                  hiddenVideo,
+                  hiddenVideo.videoWidth,
+                  hiddenVideo.videoHeight
+                );
+              }
+              compositeRafRef.current = requestAnimationFrame(drawDisplayFrame);
+            };
+            drawDisplayFrame();
+
+            const framedStream = compCanvas.captureStream(30);
+            createdStreams.push(framedStream);
+            videoTrack = framedStream.getVideoTracks()[0] || rawDisplayTrack;
           }
         } else {
-          // Direct Whiteboard Canvas Compositor (works seamlessly on mobile S24 Ultra & laptops!)
-          const layers = boardRef.current?.getCompositeCanvases();
-          const compW = Math.max(640, layers?.width || 1280);
-          const compH = Math.max(480, layers?.height || 720);
+          // Direct Whiteboard Canvas Compositor in exact 1920x1080 (16:9) or 1080x1920 (9:16)
           const compCanvas = document.createElement('canvas');
           compCanvas.width = compW;
           compCanvas.height = compH;
@@ -739,36 +994,21 @@ export default function App() {
 
           const drawCompositeFrame = () => {
             const cur = boardRef.current?.getCompositeCanvases();
-            compCtx.fillStyle = '#FFFFFF';
+            const bgFill = isDarkBackground(activeBgRef.current) ? '#111827' : '#FFFFFF';
+            compCtx.fillStyle = bgFill;
             compCtx.fillRect(0, 0, compW, compH);
-            if (cur?.bg) compCtx.drawImage(cur.bg, 0, 0, compW, compH);
-            if (cur?.ink) compCtx.drawImage(cur.ink, 0, 0, compW, compH);
-            if (cur?.live) compCtx.drawImage(cur.live, 0, 0, compW, compH);
 
-            // Overlay circular Face-Cam PiP in bottom-right corner if webcam is enabled
-            const vid = webcamVideoRef.current;
-            if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
-              const r = Math.round(Math.min(compW, compH) * 0.11);
-              const cx = compW - r - 24;
-              const cy = compH - r - 24;
-              compCtx.save();
-              compCtx.beginPath();
-              compCtx.arc(cx, cy, r, 0, Math.PI * 2);
-              compCtx.closePath();
-              compCtx.clip();
-              // Mirror front camera
-              compCtx.translate(cx + r, cy - r);
-              compCtx.scale(-1, 1);
-              compCtx.drawImage(vid, 0, 0, r * 2, r * 2);
-              compCtx.restore();
-
-              compCtx.beginPath();
-              compCtx.arc(cx, cy, r, 0, Math.PI * 2);
-              compCtx.strokeStyle = 'rgba(255,255,255,0.9)';
-              compCtx.lineWidth = 3;
-              compCtx.stroke();
+            if (cur?.bg && cur.bg.width > 0 && cur.bg.height > 0) {
+              drawFramedSource(compCtx, cur.bg, cur.bg.width, cur.bg.height);
+            }
+            if (cur?.ink && cur.ink.width > 0 && cur.ink.height > 0) {
+              drawFramedSource(compCtx, cur.ink, cur.ink.width, cur.ink.height);
+            }
+            if (cur?.live && cur.live.width > 0 && cur.live.height > 0) {
+              drawFramedSource(compCtx, cur.live, cur.live.width, cur.live.height);
             }
 
+            drawFaceCamOverlay(compCtx);
             compositeRafRef.current = requestAnimationFrame(drawCompositeFrame);
           };
           drawCompositeFrame();
@@ -781,32 +1021,26 @@ export default function App() {
         videoTrack = camStream.getVideoTracks()[0] || null;
       }
 
-      // 4. Mix audio tracks cleanly if both display audio & mic audio exist
+      // 4. Attach processed Web Audio DSP mic track + any display audio cleanly
       const finalTracks: MediaStreamTrack[] = [];
       if (videoTrack) finalTracks.push(videoTrack);
 
-      const allAudioTracks = [
-        ...displayAudioTracks,
-        ...(micStream ? micStream.getAudioTracks() : []),
-      ];
-
-      if (allAudioTracks.length > 1) {
-        const audioCtx = new AudioContext();
-        audioCtxRef.current = audioCtx;
-        const dest = audioCtx.createMediaStreamDestination();
-        for (const t of allAudioTracks) {
-          const src = audioCtx.createMediaStreamSource(new MediaStream([t]));
-          src.connect(dest);
+      if (createdProcessor) {
+        if (displayAudioTracks.length > 0) {
+          createdProcessor.addExtraAudioTracks(displayAudioTracks);
         }
-        dest.stream.getAudioTracks().forEach((t) => finalTracks.push(t));
-      } else if (allAudioTracks.length === 1) {
-        finalTracks.push(allAudioTracks[0]);
+        createdProcessor.destination.stream.getAudioTracks().forEach((t) => {
+          finalTracks.push(t);
+        });
+      } else if (displayAudioTracks.length > 0) {
+        displayAudioTracks.forEach((t) => finalTracks.push(t));
       }
 
       if (finalTracks.length === 0) {
         throw new Error('No audio or video source was available to record.');
       }
 
+      audioProcessorRef.current = createdProcessor;
       activeStreamsRef.current = createdStreams;
       const combinedStream = new MediaStream(finalTracks);
       const { mimeType, ext } = pickSupportedMimeType(Boolean(videoTrack));
@@ -834,9 +1068,10 @@ export default function App() {
           ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(
             now.getMinutes()
           ).padStart(2, '0')}`;
+          const ratioTag = recordingConfig.aspectRatio === '9:16' ? '9x16' : '16x9';
           const a = document.createElement('a');
           a.href = url;
-          a.download = `SanviBoard-Lecture-${stamp}.${recordExtRef.current}`;
+          a.download = `SanviBoard-Lecture-${ratioTag}-${stamp}.${recordExtRef.current}`;
           document.body.appendChild(a);
           a.click();
           document.body.removeChild(a);
@@ -849,9 +1084,11 @@ export default function App() {
       recorder.start(1000);
       setElapsedSeconds(0);
       setIsPaused(false);
+      setIsMicMuted(false);
       setIsRecording(true);
       setRecordingModalOpen(false);
     } catch (err) {
+      createdProcessor?.dispose();
       createdStreams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
       setWebcamStream(null);
       const msg = (err as Error)?.message || 'Permission denied or recording not supported.';
@@ -880,14 +1117,14 @@ export default function App() {
           handleImportFiles(e.dataTransfer.files);
         }
       }}
-      className="relative h-[100dvh] w-screen overflow-hidden bg-white select-none"
+      className="relative flex h-full w-screen flex-col overflow-hidden bg-[#0B132B] select-none"
     >
       {/* Hidden Global File Import Input */}
       <input
         ref={globalFileInputRef}
         type="file"
         multiple
-        accept=".pdf,.docx,.xlsx,.csv,.pptx,.mp4,.webm,.mov,video/*,image/*"
+        accept=".pdf,.docx,.xlsx,.csv,.pptx,.mp4,.webm,.mov,.heic,.heif,video/*,image/*"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -897,10 +1134,29 @@ export default function App() {
         }}
       />
 
+      {/* Persistent Compact 40px SanviBoard Top Brand Header Bar */}
+      <header
+        style={{ height: 40, backgroundColor: '#0B132B', zIndex: 9990 }}
+        className="relative z-[9990] flex h-10 shrink-0 items-center justify-between border-b border-white/10 px-3.5 text-white shadow-xs"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <SanviLogoMark className="h-6 w-6 shrink-0 rounded-md object-cover ring-1 ring-sky-400/35" />
+          <span className="whitespace-nowrap text-sm font-bold tracking-tight text-white">
+            SanviBoard
+          </span>
+          <span aria-hidden="true" className="text-slate-500">
+            ·
+          </span>
+          <span className="truncate text-xs font-medium text-sky-200/80">
+            Teaching Pad by Sonu Rajput
+          </span>
+        </div>
+      </header>
+
       {/* Edge-to-Edge Main Teaching Workspace (Single Board OR Split-Screen) */}
       <div
         ref={splitContainerRef}
-        className={`flex h-full w-full overflow-hidden ${
+        className={`flex min-h-0 flex-1 w-full overflow-hidden bg-white ${
           splitScreen && isPortraitMobile ? 'flex-col' : 'flex-row'
         }`}
       >
@@ -920,9 +1176,11 @@ export default function App() {
                 onImportFiles={handleImportFiles}
                 onLoadYouTubeUrl={handleLoadYouTubeUrl}
                 onOpenAiImport={() => setImportModalOpen(true)}
+                onUpdateResource={setResource}
                 onSnipToBoard={placeImageOnBoard}
                 onToast={showToast}
                 isLoading={isLoadingResource}
+                loadingMessage={resourceLoadingMessage}
               />
             </div>
 
@@ -964,11 +1222,12 @@ export default function App() {
             onDeleteElement={handleDeleteElement}
             selectedId={selectedId}
             onSelectId={setSelectedId}
+            onZoomChange={setZoomPct}
           />
         </div>
       </div>
 
-      {/* Floating, Draggable & Collapsible Teaching Pill Toolbar */}
+      {/* Always-Visible Draggable Pen Nib Toggle & Expandable Full Tool Dock */}
       <FloatingToolbar
         settings={settings}
         onChangeSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
@@ -1002,6 +1261,7 @@ export default function App() {
           if (isRecording) {
             handleStopRecording();
           } else {
+            setSetupModalMode('record');
             setRecordingError(null);
             setRecordingModalOpen(true);
           }
@@ -1010,6 +1270,12 @@ export default function App() {
         onToggleLiveMode={handleToggleLiveMode}
         faceCamEnabled={Boolean(liveWebcamStream || webcamStream)}
         onToggleFaceCam={handleToggleFaceCam}
+        zoomPct={zoomPct}
+        onResetZoom={() => {
+          boardRef.current?.resetViewport();
+          setZoomPct(100);
+          showToast('Zoom reset to 100%');
+        }}
         isInstallable={isInstallable}
         isInstalled={isInstalled}
         isIOS={isIOS}
@@ -1020,6 +1286,25 @@ export default function App() {
           }
         }}
       />
+
+      {/* Non-Blocking 9:16 Portrait Safe-Zone Guide Overlay during 9:16 Recording or Live Mode */}
+      {recordingConfig.aspectRatio === '9:16' && (isRecording || liveMode) && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 bottom-0 top-10 z-30 flex items-stretch justify-center overflow-hidden"
+        >
+          <div className="flex-1 bg-slate-950/35" />
+          <div
+            style={{ width: 'min(100vw, calc(100vh * 9 / 16))' }}
+            className="relative h-full shrink-0 border-x-2 border-dashed border-sky-400/80"
+          >
+            <div className="font-mono-tabular absolute left-1/2 top-2 -translate-x-1/2 rounded-md bg-slate-900/75 px-2.5 py-0.5 text-[10px] font-semibold text-sky-200 backdrop-blur-xs whitespace-nowrap">
+              9:16 Portrait Frame (1080×1920)
+            </div>
+          </div>
+          <div className="flex-1 bg-slate-950/35" />
+        </div>
+      )}
 
       {/* Universal AI Study & Teaching Analyzer Import Modal */}
       <StudyImportModal
@@ -1035,15 +1320,16 @@ export default function App() {
         onToast={showToast}
       />
 
-      {/* Smart Recording Setup Modal */}
+      {/* Pre-Recording & Live Stream Studio Setup Modal */}
       <RecordingModal
         open={recordingModalOpen}
+        mode={setupModalMode}
         config={recordingConfig}
         supportsDisplayMedia={supportsDisplayMedia}
         error={recordingError}
         onChangeConfig={setRecordingConfig}
         onClose={() => setRecordingModalOpen(false)}
-        onStart={handleStartRecording}
+        onStart={setupModalMode === 'live' ? handleConfirmLiveMode : handleStartRecording}
       />
 
       {/* Floating Draggable Webcam Face-Cam PiP (works in both Live Mode and Recording) */}
@@ -1053,28 +1339,127 @@ export default function App() {
         liveMode={liveMode}
       />
 
-      {/* Minimal Floating Live Recording Indicator */}
+      {/* Floating Live Recording Timer + One-Tap Mic & Voice Filter Switcher Pill */}
       <RecordingIndicator
         isRecording={isRecording}
         isPaused={isPaused}
         elapsedSeconds={elapsedSeconds}
+        aspectRatio={recordingConfig.aspectRatio}
+        recordAudio={recordingConfig.recordAudio}
+        micLabel={recordingConfig.micLabel}
+        voiceFilter={recordingConfig.voiceFilter}
+        isMicMuted={isMicMuted}
+        onToggleMute={handleToggleRecordingMute}
+        onChangeVoiceFilter={handleChangeLiveVoiceFilter}
         onTogglePause={handleTogglePauseRecording}
         onStop={handleStopRecording}
       />
 
       {/* Non-intrusive Offline Mode Indicator (hidden in clean Live Mode) */}
       {!isOnline && !liveMode && (
-        <div className="pointer-events-none fixed left-3 top-3 z-50 flex items-center gap-1.5 rounded-full bg-amber-600/95 px-3 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur">
+        <div className="pointer-events-none fixed left-3 top-12 z-50 flex items-center gap-1.5 rounded-full bg-amber-600/95 px-3 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur">
           <WifiOff className="h-3.5 w-3.5" />
           <span>Offline Mode</span>
         </div>
       )}
 
+      {/* Direct Board Photo Conversion / Loading Indicator */}
+      {isLoadingResource && !splitScreen && (
+        <div className="pointer-events-none fixed left-1/2 top-14 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-xl bg-slate-900/92 px-4 py-2.5 text-xs font-semibold text-white shadow-xl backdrop-blur">
+          <div className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-sky-400" />
+          <span>{resourceLoadingMessage}</span>
+        </div>
+      )}
+
+      {/* Clear 3-Second Dismissible Live Mode Helper Banner */}
+      {liveBannerVisible && (
+        <div
+          role="status"
+          className="fixed left-1/2 top-12 z-50 flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-xl border border-emerald-400/30 bg-slate-900/95 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl backdrop-blur"
+        >
+          <Radio className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>
+            Full-Screen Live Board Ready — Start YouTube Screencast or OBS to broadcast your screen.
+          </span>
+          <button
+            type="button"
+            onClick={dismissLiveBanner}
+            aria-label="Dismiss Live Mode notice"
+            className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* User-Friendly Camera Permission / Retry Popup */}
+      {cameraErrorModal && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{ zIndex: 10000 }}
+          className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                  <Camera className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {cameraErrorModal.title}
+                  </h3>
+                  <p className="text-xs text-slate-500">Face-Cam PiP Permission</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCameraErrorModal(null)}
+                aria-label="Close camera notice"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-3.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-700">
+              {cameraErrorModal.message}
+            </p>
+
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCameraErrorModal(null)}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={isRetryingCamera}
+                onClick={startFaceCamStream}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-sky-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-sky-500 disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRetryingCamera ? 'animate-spin' : ''}`}
+                />
+                <span>{isRetryingCamera ? 'Requesting...' : 'Retry Camera'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Lightweight Non-Blocking Toast Notification (suppressed in clean Live Mode) */}
       {toast && !liveMode && (
-        <div className="pointer-events-none fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-xl bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur">
+        <div className="pointer-events-none fixed left-1/2 top-12 z-50 -translate-x-1/2 rounded-xl bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur">
           {toast}
         </div>
+      )}
+
+      {/* Branded Instant Startup Welcome / Splash Screen */}
+      {showWelcomeSplash && (
+        <WelcomeSplash onDone={() => setShowWelcomeSplash(false)} />
       )}
     </div>
   );

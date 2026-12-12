@@ -9,9 +9,12 @@
   body,
   #root {
     width: 100%;
+    height: 100%;
+    height: 100vh;
     height: 100dvh;
     margin: 0;
     padding: 0;
+    background-color: #0B132B;
     overflow: hidden;
     overscroll-behavior: none;
     -webkit-tap-highlight-color: transparent;

@@ -4,28 +4,11 @@ import mammoth from 'mammoth/mammoth.browser.js';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { ImportedResource } from '../types/board';
+import { isSupportedImageFile, processImportedImage } from './imageProcessor';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export { pdfjsLib };
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Could not read file'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function getImageDimensions(src: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = () => reject(new Error('Could not decode image'));
-    img.src = src;
-  });
-}
 
 function colRefToIndex(ref: string): number {
   const letters = ref.replace(/[0-9]/g, '').toUpperCase();
@@ -384,26 +367,33 @@ export function parseYouTubeUrl(rawInput: string): ImportedResource {
   };
 }
 
-export async function parseImportedFiles(files: FileList | File[]): Promise<ImportedResource> {
+export async function parseImportedFiles(
+  files: FileList | File[],
+  onStatus?: (message: string) => void
+): Promise<ImportedResource> {
   const fileArr = Array.from(files);
   if (fileArr.length === 0) {
     throw new Error('No file selected');
   }
 
-  // Multiple images -> Image Slide Deck (ideal for exported PPT slides)
-  const allImages = fileArr.every(
-    (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name)
-  );
+  // Multiple images -> Image Slide Deck (supports JPG, PNG, WEBP, HEIC/HEIF mobile photos)
+  const allImages = fileArr.every((f) => isSupportedImageFile(f));
   if (fileArr.length > 1 && allImages) {
     const sorted = [...fileArr].sort((a, b) =>
       a.name.localeCompare(b.name, undefined, { numeric: true })
     );
-    const slides = await Promise.all(
-      sorted.map(async (f) => ({
+    const slides: Array<{ name: string; src: string }> = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const f = sorted[i];
+      const processed = await processImportedImage(f, {
+        onStatus: (msg) =>
+          onStatus?.(sorted.length > 1 ? `${msg} (${i + 1}/${sorted.length})` : msg),
+      });
+      slides.push({
         name: f.name,
-        src: await readFileAsDataUrl(f),
-      }))
-    );
+        src: processed.dataUrl,
+      });
+    }
     return {
       type: 'image-deck',
       name: `${sorted.length} Slide Images`,
@@ -427,16 +417,15 @@ export async function parseImportedFiles(files: FileList | File[]): Promise<Impo
     };
   }
 
-  // 1. Single Image
-  if (file.type.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) {
-    const src = await readFileAsDataUrl(file);
-    const dims = await getImageDimensions(src);
+  // 1. Single Image (auto-converts .heic/.heif to JPEG and downscales >2048px mobile photos)
+  if (isSupportedImageFile(file)) {
+    const processed = await processImportedImage(file, { onStatus });
     return {
       type: 'image',
       name: file.name,
-      src,
-      naturalWidth: dims.width,
-      naturalHeight: dims.height,
+      src: processed.dataUrl,
+      naturalWidth: processed.width,
+      naturalHeight: processed.height,
     };
   }
 

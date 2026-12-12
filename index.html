@@ -3,13 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#0f172a" />
+    <meta name="theme-color" content="#0B132B" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="SanviBoard" />
-    <link rel="icon" type="image/png" href="/favicon.png" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" href="/logo.png" />
+    <link rel="apple-touch-icon" href="/logo.png" />
     <title>SanviBoard — Interactive Whiteboard</title>
     <meta name="description" content="SanviBoard — Fast, ultra-responsive interactive flat panel whiteboard for S-Pen, touch, and desktop teaching with split-screen document annotation, snip-to-board, math tools, and lecture recording." />
     <meta property="og:title" content="SanviBoard — Interactive Whiteboard" />
@@ -20,8 +20,100 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   </head>
-  <body class="overflow-hidden overscroll-none bg-white text-slate-900 antialiased selection:bg-sky-500/20">
+  <body style="background-color:#0B132B;" class="overflow-hidden overscroll-none bg-[#0B132B] text-white antialiased selection:bg-sky-500/20">
+    <!-- Instant zero-white-flash boot splash (seamlessly handed off to React WelcomeSplash on mount) -->
+    <div id="sanvi-boot-splash" style="position:fixed;inset:0;z-index:10060;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;background:#0B132B;color:#ffffff;font-family:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
+      <div style="margin-bottom:24px;padding:6px;border-radius:24px;border:1px solid rgba(56,189,248,0.35);background:#0F1A3B;box-shadow:0 0 48px rgba(56,189,248,0.28);">
+        <img src="/logo.png" alt="SanviBoard" style="width:112px;height:112px;border-radius:16px;object-fit:cover;display:block;" onerror="this.style.display='none'" />
+      </div>
+      <div style="max-width:512px;font-size:24px;font-weight:700;line-height:1.35;letter-spacing:-0.01em;color:#ffffff;">
+        Welcome to SanviBoard Teaching App developed by Sonu Rajput
+      </div>
+    </div>
     <div id="root"></div>
+    <script>
+      (function () {
+        var shown = false;
+        function showErrorBanner(title, detail) {
+          if (shown) return;
+          shown = true;
+          try {
+            var box = document.createElement('div');
+            box.id = 'sanviboard-error-banner';
+            box.style.cssText =
+              'position:fixed;top:16px;left:16px;right:16px;z-index:2147483647;' +
+              'max-width:680px;margin:0 auto;padding:14px 16px;border-radius:12px;' +
+              'background:#7f1d1d;color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,sans-serif;' +
+              'box-shadow:0 12px 32px rgba(0,0,0,0.35);line-height:1.45;';
+
+            var header = document.createElement('div');
+            header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;';
+
+            var heading = document.createElement('strong');
+            heading.style.cssText = 'font-size:14px;font-weight:700;';
+            heading.textContent = title || 'SanviBoard Error';
+
+            var closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.textContent = 'Dismiss';
+            closeBtn.style.cssText =
+              'background:rgba(255,255,255,0.18);color:#fff;border:none;border-radius:6px;' +
+              'padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;';
+            closeBtn.onclick = function () {
+              if (box.parentNode) box.parentNode.removeChild(box);
+              shown = false;
+            };
+
+            header.appendChild(heading);
+            header.appendChild(closeBtn);
+            box.appendChild(header);
+
+            var msg = document.createElement('pre');
+            msg.style.cssText =
+              'margin:8px 0 0 0;white-space:pre-wrap;word-break:break-word;' +
+              'font-size:12px;color:#fecaca;font-family:monospace;';
+            msg.textContent = detail || 'An unexpected error occurred while loading SanviBoard.';
+            box.appendChild(msg);
+
+            var attach = function () {
+              if (document.body) {
+                document.body.appendChild(box);
+              } else {
+                document.documentElement.appendChild(box);
+              }
+            };
+            if (document.body || document.documentElement) {
+              attach();
+            } else {
+              window.addEventListener('DOMContentLoaded', attach);
+            }
+          } catch (_) {
+            // ignore banner rendering errors
+          }
+        }
+
+        window.onerror = function (message, source, lineno, colno, error) {
+          var text = String(message || 'Unknown error');
+          if (source) {
+            text += '\n' + source + (lineno ? ':' + lineno + (colno ? ':' + colno : '') : '');
+          }
+          if (error && error.stack) {
+            text += '\n' + String(error.stack).slice(0, 400);
+          }
+          showErrorBanner('SanviBoard Runtime Error', text);
+          return false;
+        };
+
+        window.addEventListener('unhandledrejection', function (event) {
+          var reason = event && event.reason;
+          var text = reason && reason.message ? reason.message : String(reason || 'Unhandled promise rejection');
+          if (reason && reason.stack) {
+            text += '\n' + String(reason.stack).slice(0, 400);
+          }
+          showErrorBanner('SanviBoard Startup Error', text);
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

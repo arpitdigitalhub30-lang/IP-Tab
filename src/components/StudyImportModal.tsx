@@ -125,6 +125,7 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
   const [youtubeUrlInput, setYoutubeUrlInput] = useState<string>('');
   const [pastedNotesInput, setPastedNotesInput] = useState<string>('');
   const [preparingSource, setPreparingSource] = useState<boolean>(false);
+  const [preparingMessage, setPreparingMessage] = useState<string>('Reading file...');
 
   // Retained prepared source so "Generate Something Else" never asks to re-upload
   const [preparedSource, setPreparedSource] = useState<PreparedStudySource | null>(null);
@@ -176,9 +177,12 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
       return;
     }
     setPreparingSource(true);
+    setPreparingMessage('Reading file...');
     setErrorMsg(null);
     try {
-      const prepared = await prepareFileForAiStudy(selectedFiles[0]);
+      const prepared = await prepareFileForAiStudy(selectedFiles[0], (msg) =>
+        setPreparingMessage(msg)
+      );
       setPreparedSource(prepared);
       setSelectedTask(null);
       setStep('choose');
@@ -296,14 +300,15 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-5"
+      style={{ zIndex: 10000 }}
+      className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-5"
     >
       {/* Hidden universal file input */}
       <input
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".pdf,.docx,.xlsx,.csv,.pptx,.txt,.md,.jpg,.jpeg,.png,.webp,.mp3,.wav,.m4a,.mp4,.webm,.mov,image/*,audio/*,video/*"
+        accept=".pdf,.docx,.xlsx,.csv,.pptx,.txt,.md,.jpg,.jpeg,.png,.webp,.heic,.heif,.mp3,.wav,.m4a,.mp4,.webm,.mov,image/*,audio/*,video/*"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -500,7 +505,7 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     PDF · Word (.docx) · Excel (.xlsx / .csv) · PowerPoint (.pptx) · TXT / MD ·
-                    Images (JPG, PNG, WEBP) · Audio &amp; Video (MP3, MP4)
+                    Photos (JPG, PNG, WEBP, HEIC/HEIF) · Audio &amp; Video (MP3, MP4)
                   </p>
                 </div>
 
@@ -551,7 +556,7 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
                         {preparingSource ? (
                           <>
                             <Loader2 className="h-4 w-4 animate-spin" />
-                            <span>Reading file...</span>
+                            <span>{preparingMessage}</span>
                           </>
                         ) : (
                           <>

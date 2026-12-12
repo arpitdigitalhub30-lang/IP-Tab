@@ -10,14 +10,73 @@ workflows:
       - name: Install npm dependencies
         script: |
           npm install --legacy-peer-deps
+      - name: Sync custom logo asset before web build
+        script: |
+          if [ -f "icon.png" ]; then
+            mkdir -p public
+            cp icon.png public/logo.png
+          fi
       - name: Build web app
         script: |
           npm run build
       - name: Add and sync Android platform
         script: |
           npx cap add android || true && npx cap sync android
-      - name: Build Android debug APK
+      - name: Ensure Android Camera and Microphone permissions
+        script: |
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+            const entries = [
+              "<uses-permission android:name=\"android.permission.CAMERA\" />",
+              "<uses-permission android:name=\"android.permission.RECORD_AUDIO\" />",
+              "<uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />",
+              "<uses-feature android:name=\"android.hardware.camera\" android:required=\"false\" />"
+            ];
+            const toInsert = entries.filter((line) => !xml.includes(line));
+            if (toInsert.length > 0) {
+              xml = xml.replace("<application", toInsert.join("\n    ") + "\n\n    <application");
+              fs.writeFileSync(manifestPath, xml, "utf8");
+            }
+          '
+      - name: Force Custom Android Home Screen App Icon and App Name
+        script: |
+          if [ -f "icon.png" ]; then
+            mkdir -p public
+            cp icon.png public/logo.png
+            rm -rf android/app/src/main/res/mipmap-anydpi-v26
+            mkdir -p android/app/src/main/res/mipmap-mdpi \
+              android/app/src/main/res/mipmap-hdpi \
+              android/app/src/main/res/mipmap-xhdpi \
+              android/app/src/main/res/mipmap-xxhdpi \
+              android/app/src/main/res/mipmap-xxxhdpi
+            sips -z 48 48 icon.png --out android/app/src/main/res/mipmap-mdpi/ic_launcher.png
+            sips -z 72 72 icon.png --out android/app/src/main/res/mipmap-hdpi/ic_launcher.png
+            sips -z 96 96 icon.png --out android/app/src/main/res/mipmap-xhdpi/ic_launcher.png
+            sips -z 144 144 icon.png --out android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+            sips -z 192 192 icon.png --out android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+            for dir in android/app/src/main/res/mipmap-*; do
+              if [ -f "$dir/ic_launcher.png" ]; then
+                cp "$dir/ic_launcher.png" "$dir/ic_launcher_round.png"
+                cp "$dir/ic_launcher.png" "$dir/ic_launcher_foreground.png"
+              fi
+            done
+          fi
+
+          node -e '
+            const fs = require("fs");
+            const stringsPath = "android/app/src/main/res/values/strings.xml";
+            if (fs.existsSync(stringsPath)) {
+              let xml = fs.readFileSync(stringsPath, "utf8");
+              xml = xml.replace(/<string name="app_name">[^<]*<\/string>/g, "<string name=\"app_name\">SanviBoard</string>");
+              xml = xml.replace(/<string name="title_activity_main">[^<]*<\/string>/g, "<string name=\"title_activity_main\">SanviBoard</string>");
+              fs.writeFileSync(stringsPath, xml, "utf8");
+            }
+          '
+      - name: Build Android debug APK as SanviBoard.apk
         script: |
           cd android && chmod +x ./gradlew && ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SanviBoard.apk
     artifacts:
-      - android/app/build/outputs/apk/debug/*.apk
+      - android/app/build/outputs/apk/debug/SanviBoard.apk

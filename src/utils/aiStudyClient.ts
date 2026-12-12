@@ -13,6 +13,7 @@ import {
   normalizeAiStudyResult,
 } from './aiPrompts';
 import { parseYouTubeUrl, pdfjsLib } from './fileParsers';
+import { isSupportedImageFile, processImportedImage } from './imageProcessor';
 
 const FALLBACK_KEY_STORAGE = 'sanviboard_gemini_api_key';
 const MAX_INLINE_BYTES = 18 * 1024 * 1024; // 18 MB safe inline payload limit
@@ -171,7 +172,10 @@ async function extractXlsxText(file: File): Promise<string> {
   return sheetTexts.join('\n\n');
 }
 
-export async function prepareFileForAiStudy(file: File): Promise<PreparedStudySource> {
+export async function prepareFileForAiStudy(
+  file: File,
+  onStatus?: (message: string) => void
+): Promise<PreparedStudySource> {
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
   const sizeLabel = formatFileSize(file.size);
 
@@ -249,28 +253,18 @@ export async function prepareFileForAiStudy(file: File): Promise<PreparedStudySo
     };
   }
 
-  // Images (.jpg, .png, .webp, .gif)
-  if (
-    file.type.startsWith('image/') ||
-    ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext)
-  ) {
-    if (file.size > MAX_INLINE_BYTES) {
-      throw new Error('Image is larger than 18 MB. Please choose a smaller image.');
-    }
-    const mimeType =
-      file.type ||
-      (ext === 'png'
-        ? 'image/png'
-        : ext === 'webp'
-        ? 'image/webp'
-        : 'image/jpeg');
-    const data = await readFileAsBase64(file);
+  // Images (.jpg, .png, .webp, .gif, .heic, .heif) — auto-converts HEIC/HEIF & resizes >2048px mobile photos
+  if (isSupportedImageFile(file)) {
+    const processed = await processImportedImage(file, { onStatus });
     return {
       kind: 'file',
       name: file.name,
       file,
-      inlineData: { mimeType, data },
-      sizeLabel,
+      inlineData: {
+        mimeType: processed.mimeType,
+        data: processed.base64,
+      },
+      sizeLabel: `${sizeLabel} (${processed.width}×${processed.height})`,
     };
   }
 
