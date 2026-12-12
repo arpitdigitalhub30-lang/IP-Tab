@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
+  ClipboardPaste,
   Columns2,
   Copy,
   Crosshair,
@@ -78,6 +79,7 @@ interface FloatingToolbarProps {
   rulerVisible: boolean;
   onToggleRuler: () => void;
   onOpenImport: () => void;
+  onPasteFromClipboard: () => void;
   onExportPNG: () => void;
   onExportPDF: () => void;
   isExporting: boolean;
@@ -159,6 +161,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   rulerVisible,
   onToggleRuler,
   onOpenImport,
+  onPasteFromClipboard,
   onExportPNG,
   onExportPDF,
   isExporting,
@@ -180,6 +183,24 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   const [activeSubPanel, setActiveSubPanel] = useState<SubPanelKey>(null);
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
   const [showInstallHelp, setShowInstallHelp] = useState<boolean>(false);
+
+  // Almost-invisible idle Pen Nib button state: solid #0B132B while open, dragging, or briefly active
+  const [isDraggingFab, setIsDraggingFab] = useState<boolean>(false);
+  const [isFabActive, setIsFabActive] = useState<boolean>(false);
+  const fabIdleTimerRef = useRef<number | null>(null);
+
+  const clearFabIdleTimer = () => {
+    if (fabIdleTimerRef.current !== null) {
+      window.clearTimeout(fabIdleTimerRef.current);
+      fabIdleTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearFabIdleTimer();
+    };
+  }, []);
 
   // Track live viewport so dock width & clamping stay exact on resize/orientation
   const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
@@ -226,6 +247,8 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   }, []);
 
   const collapseMenu = () => {
+    clearFabIdleTimer();
+    setIsFabActive(false);
     setExpanded(false);
     setActiveSubPanel(null);
     setConfirmClear(false);
@@ -233,8 +256,10 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   };
 
   const toggleMenu = () => {
+    clearFabIdleTimer();
     setExpanded((prev) => {
       if (prev) {
+        setIsFabActive(false);
         setActiveSubPanel(null);
         setConfirmClear(false);
         setShowInstallHelp(false);
@@ -257,6 +282,8 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
 
   const handleDragStart = (e: React.PointerEvent<HTMLElement>) => {
     e.stopPropagation();
+    clearFabIdleTimer();
+    setIsDraggingFab(true);
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
       startX: e.clientX,
@@ -286,6 +313,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     const drag = dragRef.current;
     if (!drag) return;
     e.stopPropagation();
+    setIsDraggingFab(false);
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -296,6 +324,14 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
     dragRef.current = null;
     if (!drag.moved && onTapIfNotDragged) {
       onTapIfNotDragged();
+    } else if (drag.moved && !expanded) {
+      // After dragging while collapsed, keep solid briefly then return to 0.18 opacity after 3s
+      setIsFabActive(true);
+      clearFabIdleTimer();
+      fabIdleTimerRef.current = window.setTimeout(() => {
+        setIsFabActive(false);
+        fabIdleTimerRef.current = null;
+      }, 3000);
     }
   };
 
@@ -1080,6 +1116,16 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
+                onClick={onPasteFromClipboard}
+                title="Paste copied image or text from clipboard onto board"
+                className="flex h-8 items-center gap-1 rounded-lg bg-sky-500/20 px-2 text-[11px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/30 whitespace-nowrap"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                <span>Paste</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={onAddPage}
                 className="flex h-8 items-center gap-1 rounded-lg bg-white/10 px-2 text-[11px] font-semibold text-white hover:bg-white/15 whitespace-nowrap"
               >
@@ -1273,50 +1319,57 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
         </div>
       </div>
 
-      {/* ALWAYS-VISIBLE FLOATING DRAGGABLE PEN NIB TOGGLE BUTTON (bottom: 20px, right: 20px, z-index: 9999) */}
-      <button
-        type="button"
-        onClick={(e) => {
-          if (e.detail === 0) {
-            toggleMenu();
-          }
-        }}
-        onPointerDown={handleDragStart}
-        onPointerMove={handleDragMove}
-        onPointerUp={(e) => handleDragEnd(e, toggleMenu)}
-        onPointerCancel={(e) => handleDragEnd(e)}
-        style={{
-          right: fabPos.right,
-          bottom: fabPos.bottom,
-          zIndex: 9999,
-          touchAction: 'none',
-        }}
-        title={
-          expanded
-            ? 'Tap to hide SanviBoard tools (drag to move)'
-            : 'Tap to open SanviBoard tools (drag to move)'
-        }
-        aria-label={expanded ? 'Close SanviBoard toolbar' : 'Open SanviBoard toolbar'}
-        aria-expanded={expanded}
-        className={`pointer-events-auto fixed z-[9999] flex h-[54px] w-[54px] cursor-grab items-center justify-center rounded-full shadow-2xl backdrop-blur-md transition-transform duration-150 hover:scale-105 active:scale-95 active:cursor-grabbing select-none ${
-          expanded
-            ? 'border-2 border-sky-300 bg-sky-600 text-white ring-4 ring-sky-500/25'
-            : liveMode
-            ? 'border border-white/35 bg-slate-900/75 text-white hover:bg-slate-900/95'
-            : 'border border-white/25 bg-slate-900/95 text-white'
-        }`}
-      >
-        <PenTool className="h-5 w-5" />
-        {/* Active ink color swatch dot */}
-        <span
-          style={{ backgroundColor: activeColorDot }}
-          className="absolute bottom-2 right-2 h-2.5 w-2.5 rounded-full ring-2 ring-slate-900"
-        />
-        {/* Active recording indicator */}
-        {isRecording && (
-          <span className="absolute -right-0.5 -top-0.5 h-3 w-3 animate-pulse rounded-full bg-rose-500 ring-2 ring-white" />
-        )}
-      </button>
+      {/* ALWAYS-VISIBLE FLOATING DRAGGABLE PEN NIB TOGGLE BUTTON (Idle: faint 0.18 frosted glass; Click/Drag: solid #0B132B) */}
+      {(() => {
+        const isSolid = expanded || isDraggingFab || isFabActive;
+        return (
+          <button
+            type="button"
+            onClick={(e) => {
+              if (e.detail === 0) {
+                toggleMenu();
+              }
+            }}
+            onPointerDown={handleDragStart}
+            onPointerMove={handleDragMove}
+            onPointerUp={(e) => handleDragEnd(e, toggleMenu)}
+            onPointerCancel={(e) => handleDragEnd(e)}
+            style={{
+              right: fabPos.right,
+              bottom: fabPos.bottom,
+              zIndex: 9999,
+              touchAction: 'none',
+              opacity: isSolid ? 1 : 0.18,
+              backgroundColor: isSolid ? '#0B132B' : 'rgba(241, 245, 249, 0.72)',
+            }}
+            title={
+              expanded
+                ? 'Tap to hide SanviBoard tools (drag to move)'
+                : 'Tap to open SanviBoard tools (drag to move)'
+            }
+            aria-label={expanded ? 'Close SanviBoard toolbar' : 'Open SanviBoard toolbar'}
+            aria-expanded={expanded}
+            className={`pointer-events-auto fixed z-[9999] flex h-[54px] w-[54px] cursor-grab items-center justify-center rounded-full backdrop-blur-md transition-all duration-300 ease-out active:scale-95 active:cursor-grabbing select-none ${
+              isSolid
+                ? 'border-2 border-sky-400/70 text-white shadow-2xl ring-4 ring-sky-500/20'
+                : 'border border-slate-500/55 text-slate-900 shadow-sm hover:scale-105'
+            }`}
+          >
+            <PenTool className="h-5 w-5" />
+            {/* Active ink color swatch dot */}
+            <span
+              style={{ backgroundColor: activeColorDot }}
+              className={`absolute bottom-2 right-2 h-2.5 w-2.5 rounded-full ring-2 ${
+                isSolid ? 'ring-[#0B132B]' : 'ring-white/80'
+              }`}
+            />
+            {/* Active recording indicator */}
+            {isRecording && (
+              <span className="absolute -right-0.5 -top-0.5 h-3 w-3 animate-pulse rounded-full bg-rose-500 ring-2 ring-white" />
+            )}
+          </button>
+        );
+      })()}
     </>
   );
 };

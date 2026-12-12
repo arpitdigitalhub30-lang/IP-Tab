@@ -60,6 +60,12 @@ export const SanviLogoMark: React.FC<{ className?: string }> = ({
 export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({ onDone }) => {
   const [fadingOut, setFadingOut] = useState(false);
   const [progress, setProgress] = useState(4);
+  const [bgIndex, setBgIndex] = useState(0);
+  const bgSources = [
+    '/welcome-bg.jpg',
+    '/logo.png',
+    '/assets/aistudio/1797000247936_6386ac87.png',
+  ];
 
   useEffect(() => {
     // Remove the static pre-React HTML boot splash seamlessly on mount
@@ -116,36 +122,40 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({ onDone }) => {
         fadingOut ? 'pointer-events-none opacity-0' : 'opacity-100'
       }`}
     >
-      {/* Subtle Ambient Radial Glow & Soft Background Watermark Logo */}
+      {/* Centered Background Reference Photo Watermark (/welcome-bg.jpg with fallback to /logo.png) */}
+      {bgIndex < bgSources.length && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
+        >
+          <img
+            src={bgSources[bgIndex]}
+            alt=""
+            referrerPolicy="no-referrer"
+            onError={() => setBgIndex((i) => i + 1)}
+            style={{ opacity: 0.18 }}
+            className="h-[78vmin] w-[78vmin] max-h-[680px] max-w-[680px] rounded-[3rem] object-cover object-center"
+          />
+        </div>
+      )}
+
+      {/* Subtle Radial Vignette Fade blending watermark smoothly into #0B132B */}
       <div
         aria-hidden="true"
         style={{
           background:
-            'radial-gradient(circle at 50% 42%, rgba(56, 189, 248, 0.22) 0%, rgba(14, 165, 233, 0.08) 38%, rgba(11, 19, 43, 0) 72%)',
+            'radial-gradient(circle at 50% 50%, rgba(11, 19, 43, 0.08) 0%, rgba(11, 19, 43, 0.45) 48%, rgba(11, 19, 43, 0.92) 76%, #0B132B 100%)',
         }}
         className="pointer-events-none absolute inset-0"
       />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute flex items-center justify-center opacity-10 blur-[1px]"
-      >
-        <SanviLogoMark className="h-80 w-80 rounded-[3rem] object-cover sm:h-96 sm:w-96" />
-      </div>
 
       {/* Centered Foreground Branded Content */}
       <div className="relative z-10 flex max-w-xl flex-col items-center">
-        {/* Glowing Logo Frame */}
-        <div
-          style={{
-            boxShadow: '0 0 48px rgba(56, 189, 248, 0.28), 0 18px 40px rgba(0, 0, 0, 0.45)',
-          }}
-          className="mb-7 overflow-hidden rounded-3xl border border-sky-400/35 bg-[#0F1A3B] p-1.5"
-        >
-          <SanviLogoMark className="h-28 w-28 rounded-2xl object-cover sm:h-32 sm:w-32" />
-        </div>
-
         {/* Exact Requested Welcome Message */}
-        <h1 className="max-w-lg text-balance text-2xl font-bold leading-snug tracking-tight text-white sm:text-3xl">
+        <h1
+          style={{ textShadow: '0 2px 18px rgba(11, 19, 43, 0.85)' }}
+          className="max-w-lg text-balance text-2xl font-bold leading-snug tracking-tight text-white sm:text-3xl"
+        >
           Welcome to SanviBoard Teaching App developed by Sonu Rajput
         </h1>
 
@@ -166,9 +176,9 @@ export const WelcomeSplash: React.FC<WelcomeSplashProps> = ({ onDone }) => {
         <button
           type="button"
           onClick={handleEnterNow}
-          className="mt-7 inline-flex h-12 items-center gap-2 rounded-xl bg-sky-500 px-6 text-sm font-semibold text-slate-950 shadow-lg shadow-sky-500/25 transition-all hover:bg-sky-400 active:scale-[0.98]"
+          className="mt-7 inline-flex h-11 items-center gap-2 rounded-xl bg-sky-500 px-6 text-sm font-semibold text-slate-950 shadow-lg shadow-sky-500/25 transition-all hover:bg-sky-400 active:scale-[0.98]"
         >
-          <span>Start Teaching</span>
+          <span>Start</span>
           <ArrowRight className="h-4 w-4" />
         </button>
       </div>

@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  ClipboardPaste,
   Columns2,
   Download,
   FileText,
@@ -52,6 +53,7 @@ interface StudyImportModalProps {
   onLoadYouTubeDirectly: (url: string) => void;
   onAddImageToBoard: (dataUrl: string, width: number, height: number, label: string) => void;
   onOpenAiResultInSplitScreen: (result: AiStudyResult) => void;
+  onPasteFromClipboard?: () => void;
   onToast: (message: string) => void;
 }
 
@@ -113,6 +115,7 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
   onLoadYouTubeDirectly,
   onAddImageToBoard,
   onOpenAiResultInSplitScreen,
+  onPasteFromClipboard,
   onToast,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -508,6 +511,21 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
                     Photos (JPG, PNG, WEBP, HEIC/HEIF) · Audio &amp; Video (MP3, MP4)
                   </p>
                 </div>
+
+                {/* One-Tap Touch Clipboard Paste Action */}
+                {onPasteFromClipboard && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onPasteFromClipboard();
+                    }}
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-800 transition-colors hover:border-sky-400 hover:bg-sky-50/50 hover:text-sky-700"
+                  >
+                    <ClipboardPaste className="h-4 w-4 text-sky-600" />
+                    <span>Paste Copied Image or Text Directly to Board</span>
+                  </button>
+                )}
 
                 {/* Selected File Ready Bar with Dual Action Choice */}
                 {selectedFiles.length > 0 && (

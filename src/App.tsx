@@ -5,6 +5,7 @@ import {
   GripVertical,
   Radio,
   RefreshCw,
+  Upload,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ import {
   type RecordingConfig,
   type RulerState,
   type SetupModalMode,
+  type TextItem,
   type ToolSettings,
   type VoiceFilterId,
 } from './types/board';
@@ -38,7 +40,11 @@ import { buildMicConstraints, VoiceAudioProcessor } from './utils/audioProcessor
 import { isDarkBackground } from './utils/canvasRender';
 import { exportAllPagesAsPDF, exportCurrentPageAsPNG } from './utils/exportBoard';
 import { parseImportedFiles, parseYouTubeUrl } from './utils/fileParsers';
-import { isHeicFile } from './utils/imageProcessor';
+import {
+  isHeicFile,
+  isSupportedImageFile,
+  processImportedImage,
+} from './utils/imageProcessor';
 
 function pickSupportedMimeType(hasVideo: boolean): { mimeType: string; ext: string } {
   const videoCandidates = [
@@ -124,6 +130,9 @@ export default function App() {
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
   const [zoomPct, setZoomPct] = useState<number>(100);
   const [showWelcomeSplash, setShowWelcomeSplash] = useState<boolean>(true);
+  const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
+  const dragCounterRef = useRef<number>(0);
+  const resourcePanelWrapperRef = useRef<HTMLDivElement>(null);
 
   // Transient toast message
   const [toast, setToast] = useState<string | null>(null);
@@ -575,18 +584,32 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleDeleteElement, handleRedo, handleUndo, selectedId]);
 
-  // Place image or snipped region onto whiteboard (inside current zoomed/panned view)
+  // Place image or snipped region onto whiteboard (at optional drop coordinates or inside current view)
   const placeImageOnBoard = useCallback(
-    (src: string, rawW: number, rawH: number, label: string) => {
+    (
+      src: string,
+      rawW: number,
+      rawH: number,
+      label: string,
+      dropPos?: { clientX: number; clientY: number }
+    ) => {
       const boardSize = boardRef.current?.getSize() || { width: 800, height: 600 };
+      const boardRect = boardRef.current?.getRect();
       const vp = boardRef.current?.getViewport() || { scale: 1, x: 0, y: 0 };
       const maxW = Math.max(220, Math.min(540, boardSize.width * 0.62));
       const maxH = Math.max(160, Math.min(420, boardSize.height * 0.45));
       const scale = Math.min(1, maxW / Math.max(1, rawW), maxH / Math.max(1, rawH));
       const width = Math.round(Math.max(80, (rawW * scale) / vp.scale));
       const height = Math.round(Math.max(60, (rawH * scale) / vp.scale));
-      const worldX = Math.round((28 - vp.x) / vp.scale);
-      const worldY = Math.round((28 - vp.y) / vp.scale);
+
+      let worldX = Math.round((28 - vp.x) / vp.scale);
+      let worldY = Math.round((28 - vp.y) / vp.scale);
+      if (dropPos && boardRect) {
+        const localX = dropPos.clientX - boardRect.left;
+        const localY = dropPos.clientY - boardRect.top;
+        worldX = Math.round((localX - vp.x) / vp.scale - width / 2);
+        worldY = Math.round((localY - vp.y) / vp.scale - height / 2);
+      }
 
       const item: ImageItem = {
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -599,9 +622,77 @@ export default function App() {
         label,
       };
       handleAddElement(item);
-      showToast('Added to board — select, drag, or 2-finger pinch to resize');
+      setSelectedId(item.id);
+      setSettings((prev) => ({ ...prev, tool: 'select' }));
+      showToast('Added to board — drag or 2-finger pinch to resize');
     },
     [handleAddElement, showToast]
+  );
+
+  // Place pasted or dropped text card directly onto the active whiteboard canvas
+  const placeTextOnBoard = useCallback(
+    (rawText: string, dropPos?: { clientX: number; clientY: number }) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return;
+      const boardSize = boardRef.current?.getSize() || { width: 800, height: 600 };
+      const boardRect = boardRef.current?.getRect();
+      const vp = boardRef.current?.getViewport() || { scale: 1, x: 0, y: 0 };
+
+      let worldX = Math.round((Math.min(80, boardSize.width * 0.12) - vp.x) / vp.scale);
+      let worldY = Math.round((Math.min(80, boardSize.height * 0.15) - vp.y) / vp.scale);
+      if (dropPos && boardRect) {
+        const localX = dropPos.clientX - boardRect.left;
+        const localY = dropPos.clientY - boardRect.top;
+        worldX = Math.round((localX - vp.x) / vp.scale);
+        worldY = Math.round((localY - vp.y) / vp.scale);
+      }
+
+      const dark = isDarkBackground(activeBgRef.current);
+      const item: TextItem = {
+        id: `txt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'text',
+        x: worldX,
+        y: worldY,
+        text: trimmed.slice(0, 1200),
+        color: dark ? '#F8FAFC' : '#0F172A',
+        fontSize: Math.max(18, Math.min(36, settings.textSize)),
+      };
+      handleAddElement(item);
+      setSelectedId(item.id);
+      setSettings((prev) => ({ ...prev, tool: 'select' }));
+      showToast('Text added to board — drag to move');
+    },
+    [handleAddElement, settings.textSize, showToast]
+  );
+
+  // Process any pasted or dropped image File/Blob (with automatic .heic conversion & downscale)
+  const placeImageFileOnBoard = useCallback(
+    async (
+      fileOrBlob: File | Blob,
+      label: string,
+      dropPos?: { clientX: number; clientY: number }
+    ) => {
+      const file =
+        fileOrBlob instanceof File
+          ? fileOrBlob
+          : new File([fileOrBlob], label || 'pasted-image.png', {
+              type: fileOrBlob.type || 'image/png',
+            });
+      setResourceLoadingMessage(isHeicFile(file) ? 'Converting photo...' : 'Loading image...');
+      setIsLoadingResource(true);
+      try {
+        const processed = await processImportedImage(file, {
+          onStatus: (msg) => setResourceLoadingMessage(msg),
+        });
+        placeImageOnBoard(processed.dataUrl, processed.width, processed.height, label, dropPos);
+      } catch (err) {
+        showToast((err as Error)?.message || 'Could not load image');
+      } finally {
+        setIsLoadingResource(false);
+        setResourceLoadingMessage('Loading study resource...');
+      }
+    },
+    [placeImageOnBoard, showToast]
   );
 
   const revokeResourceUrls = useCallback((res: ImportedResource | null) => {
@@ -689,6 +780,228 @@ export default function App() {
     },
     [revokeResourceUrls, showToast]
   );
+
+  // Touch-friendly Clipboard Paste Button (uses navigator.clipboard.read() with clean text fallback)
+  const handlePasteFromClipboard = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard) {
+      showToast('Use Ctrl+V to paste copied images or text');
+      return;
+    }
+
+    try {
+      if (typeof navigator.clipboard.read === 'function') {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            await placeImageFileOnBoard(blob, 'Pasted image');
+            return;
+          }
+        }
+        for (const item of items) {
+          if (item.types.includes('text/plain')) {
+            const blob = await item.getType('text/plain');
+            const text = await blob.text();
+            if (text.trim()) {
+              placeTextOnBoard(text);
+              return;
+            }
+          }
+        }
+      }
+
+      if (typeof navigator.clipboard.readText === 'function') {
+        const text = await navigator.clipboard.readText();
+        if (text.trim()) {
+          placeTextOnBoard(text);
+          return;
+        }
+      }
+
+      showToast('Clipboard is empty — copy an image or text first');
+    } catch {
+      // Fallback to readText if rich clipboard read permission is denied
+      try {
+        if (typeof navigator.clipboard.readText === 'function') {
+          const text = await navigator.clipboard.readText();
+          if (text.trim()) {
+            placeTextOnBoard(text);
+            return;
+          }
+        }
+      } catch {
+        // ignore fallback error
+      }
+      showToast('Clipboard blocked — press Ctrl+V or allow Clipboard access');
+    }
+  }, [placeImageFileOnBoard, placeTextOnBoard, showToast]);
+
+  // Global Ctrl+V / System Paste Listener (images, screenshots, study files, or text)
+  useEffect(() => {
+    const onGlobalPaste = async (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) {
+        return;
+      }
+
+      const dt = e.clipboardData;
+      if (!dt) return;
+
+      // 1. Check pasted image items first (screenshots, Chrome/WhatsApp/Gallery photos)
+      const items = Array.from(dt.items || []);
+      for (const item of items) {
+        if (item.kind === 'file') {
+          const file = item.getAsFile();
+          if (file && isSupportedImageFile(file)) {
+            e.preventDefault();
+            await placeImageFileOnBoard(file, file.name || 'Pasted image');
+            return;
+          }
+        }
+      }
+
+      // 2. Check other pasted files (PDF, Word, Excel, PPT, etc.)
+      const files = Array.from(dt.files || []);
+      if (files.length > 0) {
+        e.preventDefault();
+        if (files.length === 1 && isSupportedImageFile(files[0])) {
+          await placeImageFileOnBoard(files[0], files[0].name || 'Pasted image');
+        } else {
+          await handleImportFiles(files);
+        }
+        return;
+      }
+
+      // 3. Check plain text
+      const text = dt.getData('text/plain');
+      if (text && text.trim()) {
+        e.preventDefault();
+        placeTextOnBoard(text);
+      }
+    };
+
+    window.addEventListener('paste', onGlobalPaste);
+    return () => window.removeEventListener('paste', onGlobalPaste);
+  }, [handleImportFiles, placeImageFileOnBoard, placeTextOnBoard]);
+
+  // Load dragged web image URL cleanly into whiteboard (with text fallback if CORS blocks)
+  const handleDropWebImageUrl = useCallback(
+    async (
+      url: string,
+      dropPos?: { clientX: number; clientY: number }
+    ): Promise<boolean> => {
+      const trimmed = url.trim();
+      if (!trimmed) return false;
+      try {
+        if (trimmed.startsWith('data:image/')) {
+          const img = new Image();
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error('Invalid image'));
+            img.src = trimmed;
+          });
+          placeImageOnBoard(trimmed, img.naturalWidth, img.naturalHeight, 'Dropped image', dropPos);
+          return true;
+        }
+        if (/^https?:\/\//i.test(trimmed)) {
+          const resp = await fetch(trimmed);
+          if (resp.ok) {
+            const contentType = resp.headers.get('content-type') || '';
+            if (contentType.startsWith('image/')) {
+              const blob = await resp.blob();
+              await placeImageFileOnBoard(blob, 'Web image', dropPos);
+              return true;
+            }
+          }
+        }
+      } catch {
+        // CORS or network blocked direct fetch — fall back safely below
+      }
+      return false;
+    },
+    [placeImageFileOnBoard, placeImageOnBoard]
+  );
+
+  // Full Drag-and-Drop handlers across the entire whiteboard & split-screen
+  const handleWorkspaceDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragCounterRef.current += 1;
+    if (dragCounterRef.current === 1) {
+      setIsDraggingOver(true);
+    }
+  };
+
+  const handleWorkspaceDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleWorkspaceDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDraggingOver(false);
+    }
+  };
+
+  const handleWorkspaceDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragCounterRef.current = 0;
+    setIsDraggingOver(false);
+
+    const dropPos = { clientX: e.clientX, clientY: e.clientY };
+    const resourceRect = resourcePanelWrapperRef.current?.getBoundingClientRect();
+    const droppedOnResourcePanel =
+      splitScreen &&
+      Boolean(
+        resourceRect &&
+          e.clientX >= resourceRect.left &&
+          e.clientX <= resourceRect.right &&
+          e.clientY >= resourceRect.top &&
+          e.clientY <= resourceRect.bottom
+      );
+
+    // 1. Dropped local files (images including .heic, PDF, Word, Excel, PPT, videos)
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length > 0) {
+      if (files.length === 1 && isSupportedImageFile(files[0]) && !droppedOnResourcePanel) {
+        await placeImageFileOnBoard(files[0], files[0].name, dropPos);
+      } else {
+        await handleImportFiles(files);
+      }
+      return;
+    }
+
+    // 2. Dropped web image from browser (HTML <img> or image URL)
+    const html = e.dataTransfer.getData('text/html');
+    if (html) {
+      const match = html.match(/<img[^>]+src=["']([^"']+)["']/i);
+      if (match?.[1]) {
+        const ok = await handleDropWebImageUrl(match[1], dropPos);
+        if (ok) return;
+      }
+    }
+
+    const uriList = e.dataTransfer.getData('text/uri-list');
+    if (uriList) {
+      const firstUrl = uriList
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => line && !line.startsWith('#'));
+      if (firstUrl) {
+        const ok = await handleDropWebImageUrl(firstUrl, dropPos);
+        if (ok) return;
+      }
+    }
+
+    // 3. Dropped plain text card
+    const text = e.dataTransfer.getData('text/plain');
+    if (text && text.trim()) {
+      placeTextOnBoard(text, dropPos);
+    }
+  };
 
   // Export notes
   const handleExportPNG = async () => {
@@ -1110,13 +1423,10 @@ export default function App() {
 
   return (
     <div
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        e.preventDefault();
-        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          handleImportFiles(e.dataTransfer.files);
-        }
-      }}
+      onDragEnter={handleWorkspaceDragEnter}
+      onDragOver={handleWorkspaceDragOver}
+      onDragLeave={handleWorkspaceDragLeave}
+      onDrop={handleWorkspaceDrop}
       className="relative flex h-full w-screen flex-col overflow-hidden bg-[#0B132B] select-none"
     >
       {/* Hidden Global File Import Input */}
@@ -1134,7 +1444,7 @@ export default function App() {
         }}
       />
 
-      {/* Persistent Compact 40px SanviBoard Top Brand Header Bar */}
+      {/* Persistent Compact 40px Clean Top Header Bar (ONLY Icon + "SanviBoard") */}
       <header
         style={{ height: 40, backgroundColor: '#0B132B', zIndex: 9990 }}
         className="relative z-[9990] flex h-10 shrink-0 items-center justify-between border-b border-white/10 px-3.5 text-white shadow-xs"
@@ -1143,12 +1453,6 @@ export default function App() {
           <SanviLogoMark className="h-6 w-6 shrink-0 rounded-md object-cover ring-1 ring-sky-400/35" />
           <span className="whitespace-nowrap text-sm font-bold tracking-tight text-white">
             SanviBoard
-          </span>
-          <span aria-hidden="true" className="text-slate-500">
-            ·
-          </span>
-          <span className="truncate text-xs font-medium text-sky-200/80">
-            Teaching Pad by Sonu Rajput
           </span>
         </div>
       </header>
@@ -1164,6 +1468,7 @@ export default function App() {
         {splitScreen && (
           <>
             <div
+              ref={resourcePanelWrapperRef}
               style={
                 isPortraitMobile
                   ? { height: `${splitRatio}%`, width: '100%' }
@@ -1208,7 +1513,10 @@ export default function App() {
         )}
 
         {/* Primary Blank Whiteboard Canvas */}
-        <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div
+          onContextMenu={(e) => e.preventDefault()}
+          className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
+        >
           <WhiteboardCanvas
             ref={boardRef}
             background={activePage.background}
@@ -1222,6 +1530,7 @@ export default function App() {
             onDeleteElement={handleDeleteElement}
             selectedId={selectedId}
             onSelectId={setSelectedId}
+            onToolChange={(tool) => setSettings((prev) => ({ ...prev, tool }))}
             onZoomChange={setZoomPct}
           />
         </div>
@@ -1253,6 +1562,7 @@ export default function App() {
         rulerVisible={ruler.visible}
         onToggleRuler={handleToggleRuler}
         onOpenImport={() => setImportModalOpen(true)}
+        onPasteFromClipboard={handlePasteFromClipboard}
         onExportPNG={handleExportPNG}
         onExportPDF={handleExportPDF}
         isExporting={isExporting}
@@ -1287,6 +1597,27 @@ export default function App() {
         }}
       />
 
+      {/* Full-App Drag-and-Drop Dashed Visual Overlay */}
+      {isDraggingOver && (
+        <div
+          aria-hidden="true"
+          style={{ zIndex: 10020 }}
+          className="pointer-events-none fixed inset-x-3 bottom-3 top-12 z-[10020] flex items-center justify-center rounded-2xl border-2 border-dashed border-sky-400 bg-[#0B132B]/70 backdrop-blur-xs"
+        >
+          <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-sky-400/40 bg-[#0B132B]/95 px-7 py-5 text-center text-white shadow-2xl">
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300">
+              <Upload className="h-6 w-6" />
+            </div>
+            <div className="text-sm font-bold tracking-tight">
+              Drop image, PDF, or text here
+            </div>
+            <div className="text-xs text-slate-300">
+              Supports photos (including HEIC), PDFs, Word, PPT, Excel &amp; copied text
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Non-Blocking 9:16 Portrait Safe-Zone Guide Overlay during 9:16 Recording or Live Mode */}
       {recordingConfig.aspectRatio === '9:16' && (isRecording || liveMode) && (
         <div
@@ -1317,6 +1648,7 @@ export default function App() {
           setSettings((prev) => ({ ...prev, tool: 'select' }));
         }}
         onOpenAiResultInSplitScreen={handleOpenAiResultInSplitScreen}
+        onPasteFromClipboard={handlePasteFromClipboard}
         onToast={showToast}
       />
 

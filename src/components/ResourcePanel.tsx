@@ -151,6 +151,37 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
   const activeStrokeRef = useRef<StrokeItem | null>(null);
   const drawingPointerIdRef = useRef<number | null>(null);
   const drawingPointerTypeRef = useRef<string>('');
+  const previousModeRef = useRef<ViewerMode | null>(null);
+  const sPenBarrelActiveRef = useRef<boolean>(false);
+  const modeRef = useRef<ViewerMode>(mode);
+  const [sPenEraserActive, setSPenEraserActive] = useState<boolean>(false);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  const activateViewerSPenEraser = useCallback(() => {
+    if (!sPenBarrelActiveRef.current) {
+      previousModeRef.current = modeRef.current;
+      sPenBarrelActiveRef.current = true;
+      setSPenEraserActive(true);
+      if (modeRef.current !== 'eraser') {
+        setMode('eraser');
+      }
+    }
+  }, []);
+
+  const restoreViewerModeAfterSPenEraser = useCallback((): ViewerMode | null => {
+    if (!sPenBarrelActiveRef.current) return null;
+    sPenBarrelActiveRef.current = false;
+    setSPenEraserActive(false);
+    const prev = previousModeRef.current;
+    previousModeRef.current = null;
+    if (prev && prev !== 'eraser') {
+      setMode(prev);
+    }
+    return prev;
+  }, []);
 
   // Multi-touch & Pan gesture refs
   const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -680,9 +711,42 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
   };
 
   // Handle annotation pointer drawing over the resource (1-finger / S-Pen / mouse)
+  const isViewerStylus = (pointerType: string): boolean =>
+    pointerType === 'pen' || pointerType === 'eraser';
+
+  const isViewerSPenEraser = (
+    e: React.PointerEvent,
+    includeButtonProp: boolean
+  ): boolean => {
+    const ptrType = e.pointerType as string;
+    if (ptrType === 'eraser') return true;
+    if (ptrType !== 'pen') return false;
+    const hasBarrelBits =
+      e.buttons === 32 ||
+      e.buttons === 2 ||
+      (e.buttons & 32) !== 0 ||
+      (e.buttons & 2) !== 0;
+    if (hasBarrelBits) return true;
+    if (includeButtonProp && (e.button === 5 || e.button === 2)) return true;
+    return false;
+  };
+
   const handleAnnotateDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (mode !== 'pen' && mode !== 'highlighter' && mode !== 'eraser') return;
-    if (spacePressedRef.current || e.button !== 0) return;
+    if (spacePressedRef.current) return;
+
+    const isStylus = isViewerStylus(e.pointerType);
+    const isBarrelEraser = isViewerSPenEraser(e, true);
+    let restoredMode: ViewerMode | null = null;
+
+    if (isBarrelEraser) {
+      e.preventDefault();
+      activateViewerSPenEraser();
+    } else if (isStylus && sPenBarrelActiveRef.current) {
+      restoredMode = restoreViewerModeAfterSPenEraser();
+    }
+
+    if (e.button !== 0 && !isBarrelEraser) return;
     if (e.pointerType === 'touch' && (suppressTouchUntilAllUpRef.current || touchPointersRef.current.size >= 2)) {
       return;
     }
@@ -694,18 +758,19 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
     const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+    const effectiveMode: ViewerMode = isBarrelEraser ? 'eraser' : restoredMode ?? mode;
 
     const stroke: StrokeItem = {
       id: `res-str-${Date.now()}`,
       kind: 'stroke',
       tool:
-        mode === 'eraser'
+        effectiveMode === 'eraser'
           ? 'area-eraser'
-          : mode === 'highlighter'
+          : effectiveMode === 'highlighter'
           ? 'highlighter'
           : 'pen',
-      color: mode === 'highlighter' ? '#FDE047' : penColor,
-      size: mode === 'eraser' ? 22 : mode === 'highlighter' ? 22 : 3.5,
+      color: effectiveMode === 'highlighter' ? '#FDE047' : penColor,
+      size: effectiveMode === 'eraser' ? 22 : effectiveMode === 'highlighter' ? 22 : 3.5,
       points: [{ x: nx, y: ny, pressure: e.pointerType === 'pen' ? e.pressure : 0.5 }],
     };
     activeStrokeRef.current = stroke;
@@ -713,7 +778,19 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
   };
 
   const handleAnnotateMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (drawingPointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
+    const isStylus = isViewerStylus(e.pointerType);
+    const barrelHeld = isViewerSPenEraser(e, false);
+
+    if (drawingPointerIdRef.current !== e.pointerId || !activeStrokeRef.current) {
+      if (isStylus && drawingPointerIdRef.current === null) {
+        if (barrelHeld) {
+          activateViewerSPenEraser();
+        } else if (sPenBarrelActiveRef.current) {
+          restoreViewerModeAfterSPenEraser();
+        }
+      }
+      return;
+    }
     if (e.pointerType === 'touch' && suppressTouchUntilAllUpRef.current) {
       cancelActiveAnnotation();
       return;
@@ -730,7 +807,25 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
   };
 
   const handleAnnotateUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (drawingPointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
+    const maybeRestore = () => {
+      if (!sPenBarrelActiveRef.current) return;
+      if (!isViewerStylus(e.pointerType)) return;
+      const barrelStillHeld =
+        e.type !== 'pointercancel' &&
+        e.pointerType === 'pen' &&
+        (e.buttons === 32 ||
+          e.buttons === 2 ||
+          (e.buttons & 32) !== 0 ||
+          (e.buttons & 2) !== 0);
+      if (!barrelStillHeld) {
+        restoreViewerModeAfterSPenEraser();
+      }
+    };
+
+    if (drawingPointerIdRef.current !== e.pointerId || !activeStrokeRef.current) {
+      maybeRestore();
+      return;
+    }
     drawingPointerIdRef.current = null;
     drawingPointerTypeRef.current = '';
     const committed = activeStrokeRef.current;
@@ -739,6 +834,7 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
       ...prev,
       [currentPageKey]: [...(prev[currentPageKey] || []), committed],
     }));
+    maybeRestore();
   };
 
   // Capture exact current local video frame directly to the Right/Bottom blank whiteboard
@@ -1472,8 +1568,9 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
           onPointerMove={handleViewportPointerMove}
           onPointerUp={handleViewportPointerUp}
           onPointerCancel={handleViewportPointerUp}
+          onContextMenu={(e) => e.preventDefault()}
           onAuxClick={(e) => {
-            if (e.button === 1) e.preventDefault();
+            if (e.button === 1 || e.button === 2 || e.button === 5) e.preventDefault();
           }}
           style={{ touchAction: resource ? 'none' : 'auto' }}
           className={`relative h-full w-full overflow-hidden select-none ${
@@ -1799,6 +1896,12 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
                   onPointerMove={handleAnnotateMove}
                   onPointerUp={handleAnnotateUp}
                   onPointerCancel={handleAnnotateUp}
+                  onPointerLeave={() => {
+                    if (drawingPointerIdRef.current === null && sPenBarrelActiveRef.current) {
+                      restoreViewerModeAfterSPenEraser();
+                    }
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
                   style={{
                     width: stageSize.w,
                     height: stageSize.h,
@@ -1811,6 +1914,18 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
                   }`}
                 />
               </div>
+            </div>
+          )}
+
+          {/* Subtle S-Pen Eraser Indicator for Viewer Annotations */}
+          {sPenEraserActive && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none absolute left-1/2 top-2.5 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-rose-400/40 bg-[#0B132B]/90 px-3 py-1 text-[11px] font-semibold tracking-tight text-white shadow-lg backdrop-blur-md"
+            >
+              <Eraser className="h-3.5 w-3.5 text-rose-400" />
+              <span>S-Pen Eraser</span>
             </div>
           )}
 
@@ -1843,6 +1958,7 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
             onPointerMove={handleSnipMove}
             onPointerUp={handleSnipUp}
             onPointerCancel={handleSnipUp}
+            onContextMenu={(e) => e.preventDefault()}
             style={{ touchAction: 'none' }}
             className="absolute inset-0 z-20 cursor-crosshair bg-slate-950/20"
           >

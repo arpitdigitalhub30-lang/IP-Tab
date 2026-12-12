@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Move, RotateCw, Trash2 } from 'lucide-react';
+import { Eraser, Move, RotateCw, Trash2 } from 'lucide-react';
 import type {
   BoardBackground,
   CanvasElement,
@@ -18,6 +18,7 @@ import type {
   StrokeItem,
   TextItem,
   ToolSettings,
+  ToolType,
 } from '../types/board';
 import {
   drawBoardBackground,
@@ -50,6 +51,7 @@ export interface WhiteboardCanvasHandle {
     height: number;
   };
   getSize: () => { width: number; height: number };
+  getRect: () => DOMRect | null;
   getViewport: () => CanvasViewport;
   resetViewport: () => void;
 }
@@ -70,7 +72,33 @@ interface WhiteboardCanvasProps {
   onDeleteElement: (id: string) => void;
   selectedId: string | null;
   onSelectId: (id: string | null) => void;
+  onToolChange?: (tool: ToolType) => void;
   onZoomChange?: (zoomPct: number) => void;
+}
+
+function isStylusPointerType(pointerType: string): boolean {
+  return pointerType === 'pen' || pointerType === 'eraser';
+}
+
+function hasSPenBarrelButtonBits(e: React.PointerEvent): boolean {
+  return (
+    e.buttons === 32 ||
+    e.buttons === 2 ||
+    (e.buttons & 32) !== 0 ||
+    (e.buttons & 2) !== 0
+  );
+}
+
+function isSPenEraserEvent(
+  e: React.PointerEvent,
+  includeButtonProp: boolean
+): boolean {
+  const ptrType = e.pointerType as string;
+  if (ptrType === 'eraser') return true;
+  if (ptrType !== 'pen') return false;
+  if (hasSPenBarrelButtonBits(e)) return true;
+  if (includeButtonProp && (e.button === 5 || e.button === 2)) return true;
+  return false;
 }
 
 interface TextDraft {
@@ -95,6 +123,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       onDeleteElement,
       selectedId,
       onSelectId,
+      onToolChange,
       onZoomChange,
     },
     ref
@@ -142,6 +171,48 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     const elementsSnapshotRef = useRef<CanvasElement[]>(elements);
     const workingElementsRef = useRef<CanvasElement[]>(elements);
     const cursorPosRef = useRef<{ x: number; y: number } | null>(null);
+
+    // Samsung S-Pen side-button (barrel) automatic Eraser switching state
+    const previousToolRef = useRef<ToolType | null>(null);
+    const sPenBarrelActiveRef = useRef<boolean>(false);
+    const settingsToolRef = useRef<ToolType>(settings.tool);
+    const [sPenEraserActive, setSPenEraserActive] = useState<boolean>(false);
+
+    useEffect(() => {
+      settingsToolRef.current = settings.tool;
+    }, [settings.tool]);
+
+    const activateSPenEraser = useCallback(() => {
+      if (!sPenBarrelActiveRef.current) {
+        previousToolRef.current = settingsToolRef.current;
+        sPenBarrelActiveRef.current = true;
+        setSPenEraserActive(true);
+        if (settingsToolRef.current !== 'eraser') {
+          onToolChange?.('eraser');
+        }
+      }
+    }, [onToolChange]);
+
+    const restoreToolAfterSPenEraser = useCallback((): ToolType | null => {
+      if (!sPenBarrelActiveRef.current) return null;
+      sPenBarrelActiveRef.current = false;
+      setSPenEraserActive(false);
+      const prevTool = previousToolRef.current;
+      previousToolRef.current = null;
+      if (prevTool && prevTool !== 'eraser') {
+        onToolChange?.(prevTool);
+      }
+      return prevTool;
+    }, [onToolChange]);
+
+    // Safety restore if window blurs while S-Pen barrel button is held
+    useEffect(() => {
+      const handleBlur = () => {
+        restoreToolAfterSPenEraser();
+      };
+      window.addEventListener('blur', handleBlur);
+      return () => window.removeEventListener('blur', handleBlur);
+    }, [restoreToolAfterSPenEraser]);
 
     // Multi-touch gesture refs (strictly for 2-finger pinch/pan & image pinch-resize)
     const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -211,6 +282,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
           height: size.height,
         }),
         getSize: () => size,
+        getRect: () => containerRef.current?.getBoundingClientRect() ?? null,
         getViewport: () => viewRef.current,
         resetViewport,
       }),
@@ -458,7 +530,9 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
       // Draw eraser ring cursor sized accurately to settings.eraserSize
       if (
-        (settings.tool === 'eraser' || isStrokeErasingRef.current) &&
+        (settings.tool === 'eraser' ||
+          isStrokeErasingRef.current ||
+          sPenBarrelActiveRef.current) &&
         cursorPosRef.current
       ) {
         const { x, y } = cursorPosRef.current;
@@ -743,12 +817,28 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         return;
       }
 
-      // Only primary button or S-Pen barrel eraser (button 5 / buttons 32)
-      const isBarrelEraser = e.pointerType === 'pen' && (e.buttons === 32 || e.button === 5);
+      // S-Pen side-button / barrel eraser detection (pointerType 'pen' or 'eraser')
+      const isStylus = isStylusPointerType(e.pointerType);
+      const isBarrelEraser = isSPenEraserEvent(e, true);
+      let restoredTool: ToolType | null = null;
+
+      if (isBarrelEraser) {
+        e.preventDefault();
+        activateSPenEraser();
+      } else if (isStylus && sPenBarrelActiveRef.current) {
+        // S-Pen touched down without side button: ensure previous tool is restored immediately
+        restoredTool = restoreToolAfterSPenEraser();
+      }
+
+      // Only primary button or S-Pen barrel eraser (button 5 / 2 or buttons 32 / 2 or eraser tip)
       if (e.button !== 0 && !isBarrelEraser) return;
 
       // Palm rejection for S-Pen: ignore 1-finger touch drawing if palmRejection is active
-      if (settings.palmRejection && e.pointerType === 'touch' && settings.tool !== 'select') {
+      const activeToolForDown: ToolType = isBarrelEraser
+        ? 'eraser'
+        : restoredTool ?? settings.tool;
+
+      if (settings.palmRejection && e.pointerType === 'touch' && activeToolForDown !== 'select') {
         return;
       }
 
@@ -759,7 +849,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
       const pos = screenToWorld(screenPos.x, screenPos.y);
 
-      if (settings.tool === 'select' && !isBarrelEraser) {
+      if (activeToolForDown === 'select') {
         // Check if clicking an image or text element (top-most first)
         for (let i = elements.length - 1; i >= 0; i--) {
           const el = elements[i];
@@ -824,7 +914,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
       onSelectId(null);
 
-      if (settings.tool === 'text' && !isBarrelEraser) {
+      if (activeToolForDown === 'text') {
         setTextDraft({ x: pos.x, y: pos.y, value: '' });
         return;
       }
@@ -834,7 +924,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       activePointerTypeRef.current = e.pointerType;
       cursorPosRef.current = pos;
 
-      const effectiveTool = isBarrelEraser ? 'eraser' : settings.tool;
+      const effectiveTool = activeToolForDown;
 
       if (effectiveTool === 'laser') {
         const stroke: LaserStroke = {
@@ -1049,11 +1139,74 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         return;
       }
 
+      const isStylus = isStylusPointerType(e.pointerType);
+      const barrelHeld = isSPenEraserEvent(e, false);
+
       if (activePointerIdRef.current !== e.pointerId) {
-        if (settings.tool === 'eraser') {
+        // S-Pen hover side-button detection (switch immediately on press & restore on release)
+        if (isStylus && activePointerIdRef.current === null) {
+          if (barrelHeld) {
+            activateSPenEraser();
+            redrawLiveLayer();
+            return;
+          } else if (sPenBarrelActiveRef.current) {
+            restoreToolAfterSPenEraser();
+            redrawLiveLayer();
+            return;
+          }
+        }
+        if (settings.tool === 'eraser' || sPenBarrelActiveRef.current) {
           redrawLiveLayer();
         }
         return;
+      }
+
+      // If S-Pen side button is pressed mid-stroke, commit current stroke and switch smoothly to Eraser
+      if (
+        isStylus &&
+        barrelHeld &&
+        !isStrokeErasingRef.current &&
+        activeStrokeRef.current?.tool !== 'area-eraser'
+      ) {
+        if (activeStrokeRef.current) {
+          const committed = activeStrokeRef.current;
+          activeStrokeRef.current = null;
+          onAddElement(committed);
+        }
+        if (activeShapeRef.current) {
+          activeShapeRef.current = null;
+        }
+        if (activeLaserRef.current) {
+          activeLaserRef.current = null;
+        }
+        activateSPenEraser();
+        if (settings.eraserMode === 'stroke') {
+          isStrokeErasingRef.current = true;
+          erasedAnyInDragRef.current = false;
+          elementsSnapshotRef.current = workingElementsRef.current;
+          const eraseRadius = Math.max(6, settings.eraserSize / 2);
+          const remaining = workingElementsRef.current.filter(
+            (el) => !hitTestErasableElement(el, pos.x, pos.y, eraseRadius)
+          );
+          if (remaining.length !== workingElementsRef.current.length) {
+            erasedAnyInDragRef.current = true;
+            workingElementsRef.current = remaining;
+            redrawInkLayer(remaining);
+          }
+          redrawLiveLayer();
+          return;
+        } else {
+          activeStrokeRef.current = {
+            id: `erase-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            kind: 'stroke',
+            tool: 'area-eraser',
+            color: '#000000',
+            size: settings.eraserSize,
+            points: [{ x: pos.x, y: pos.y }],
+          };
+          redrawLiveLayer();
+          return;
+        }
       }
 
       // Laser pointer
@@ -1181,12 +1334,29 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         return;
       }
 
-      if (activePointerIdRef.current !== e.pointerId) return;
+      const maybeRestoreSPenTool = () => {
+        if (!sPenBarrelActiveRef.current) return;
+        if (!isStylusPointerType(e.pointerType)) return;
+        // Restore immediately when barrel button bits are no longer pressed (or on pointercancel / eraser lift)
+        const barrelStillPressed =
+          e.type !== 'pointercancel' &&
+          e.pointerType === 'pen' &&
+          hasSPenBarrelButtonBits(e);
+        if (!barrelStillPressed) {
+          restoreToolAfterSPenEraser();
+        }
+      };
+
+      if (activePointerIdRef.current !== e.pointerId) {
+        maybeRestoreSPenTool();
+        return;
+      }
       activePointerIdRef.current = null;
       activePointerTypeRef.current = '';
 
       if (activeLaserRef.current) {
         activeLaserRef.current = null;
+        maybeRestoreSPenTool();
         return;
       }
 
@@ -1199,6 +1369,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             elementsSnapshotRef.current
           );
         }
+        maybeRestoreSPenTool();
         redrawLiveLayer();
         return;
       }
@@ -1207,6 +1378,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         const committed = activeStrokeRef.current;
         activeStrokeRef.current = null;
         onAddElement(committed);
+        maybeRestoreSPenTool();
         redrawLiveLayer();
         return;
       }
@@ -1218,13 +1390,20 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         if (dist >= 3 / viewRef.current.scale) {
           onAddElement(committed);
         }
+        maybeRestoreSPenTool();
         redrawLiveLayer();
+        return;
       }
+
+      maybeRestoreSPenTool();
     };
 
     const handlePointerLeave = () => {
       if (activePointerIdRef.current === null) {
         cursorPosRef.current = null;
+        if (sPenBarrelActiveRef.current) {
+          restoreToolAfterSPenEraser();
+        }
         redrawLiveLayer();
       }
     };
@@ -1301,7 +1480,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       ? 'cursor-default'
       : settings.tool === 'text'
       ? 'cursor-text'
-      : settings.tool === 'eraser'
+      : settings.tool === 'eraser' || sPenEraserActive
       ? 'cursor-none'
       : 'cursor-crosshair';
 
@@ -1313,8 +1492,11 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         onPointerUp={finishPointer}
         onPointerCancel={finishPointer}
         onPointerLeave={handlePointerLeave}
+        onContextMenu={(e) => e.preventDefault()}
         onAuxClick={(e) => {
-          if (e.button === 1) e.preventDefault();
+          if (e.button === 1 || e.button === 2 || e.button === 5) {
+            e.preventDefault();
+          }
         }}
         style={{ touchAction: 'none' }}
         className={`relative h-full w-full overflow-hidden select-none ${cursorClass}`}
@@ -1514,6 +1696,18 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         >
           {zoomPct}%
         </button>
+
+        {/* Subtle Non-Intrusive S-Pen Barrel Eraser Indicator */}
+        {sPenEraserActive && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-rose-400/40 bg-[#0B132B]/90 px-3 py-1 text-[11px] font-semibold tracking-tight text-white shadow-lg backdrop-blur-md"
+          >
+            <Eraser className="h-3.5 w-3.5 text-rose-400" />
+            <span>S-Pen Eraser</span>
+          </div>
+        )}
 
         {/* Interactive Maths Ruler Overlay */}
         <MathsRuler
