@@ -28,12 +28,15 @@ import type {
 } from '../types/aiStudy';
 import {
   analyzeStudyMaterial,
-  checkServerAiStatus,
   formatFileSize,
+  getEnvGeminiApiKey,
   getStoredFallbackApiKey,
+  MISSING_API_KEY_MESSAGE,
+  MissingApiKeyError,
   prepareFileForAiStudy,
   prepareTextForAiStudy,
   prepareYouTubeForAiStudy,
+  resolveClientGeminiApiKey,
   setStoredFallbackApiKey,
 } from '../utils/aiStudyClient';
 import {
@@ -145,18 +148,25 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
   const [mindMapCollapsedIds, setMindMapCollapsedIds] = useState<Set<string>>(() => new Set());
   const [showAllMcqAnswers, setShowAllMcqAnswers] = useState<boolean>(false);
 
-  // Optional API Key fallback settings for standalone APK / Windows .exe
+  // Direct Client-Side Gemini API Key Settings (localStorage first, env fallback)
+  const apiKeyInputRef = useRef<HTMLInputElement>(null);
   const [showApiKeySettings, setShowApiKeySettings] = useState<boolean>(false);
-  const [serverKeyConfigured, setServerKeyConfigured] = useState<boolean | null>(null);
   const [fallbackKeyInput, setFallbackKeyInput] = useState<string>(() =>
     getStoredFallbackApiKey()
   );
+  const envKeyAvailable = Boolean(getEnvGeminiApiKey());
 
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
-    checkServerAiStatus().then(setServerKeyConfigured);
+    setFallbackKeyInput(getStoredFallbackApiKey());
   }, [open]);
+
+  useEffect(() => {
+    if (showApiKeySettings) {
+      window.setTimeout(() => apiKeyInputRef.current?.focus(), 40);
+    }
+  }, [showApiKeySettings]);
 
   if (!open) return null;
 
@@ -227,6 +237,13 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
       return;
     }
 
+    // Do not make a failing request if neither localStorage nor env API key is set
+    if (!resolveClientGeminiApiKey()) {
+      setShowApiKeySettings(true);
+      setErrorMsg(MISSING_API_KEY_MESSAGE);
+      return;
+    }
+
     setIsGenerating(true);
     setErrorMsg(null);
     try {
@@ -241,9 +258,21 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
       setShowAllMcqAnswers(false);
       setStep('result');
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to generate study material. Please try again.'
-      );
+      if (err instanceof MissingApiKeyError) {
+        setShowApiKeySettings(true);
+        setErrorMsg(MISSING_API_KEY_MESSAGE);
+      } else {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to generate study material. Please try again.';
+        setErrorMsg(message);
+        if (
+          /api[_\s]?key|permission[_\s]?denied|unauthenticated|401|403/i.test(message)
+        ) {
+          setShowApiKeySettings(true);
+        }
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -287,7 +316,12 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
     e.preventDefault();
     setStoredFallbackApiKey(fallbackKeyInput);
     setShowApiKeySettings(false);
-    onToast(fallbackKeyInput.trim() ? 'Fallback Gemini API key saved on this device' : 'Saved API key cleared');
+    if (fallbackKeyInput.trim()) {
+      setErrorMsg(null);
+      onToast('Gemini API key saved — tap Generate to analyze');
+    } else {
+      onToast('Saved API key cleared');
+    }
   };
 
   const resetToSourcePicker = () => {
@@ -387,7 +421,7 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
           </div>
         </div>
 
-        {/* Optional Collapsible Fallback API Key Panel */}
+        {/* Direct Gemini API Key Settings Panel */}
         {showApiKeySettings && (
           <form
             onSubmit={handleSaveFallbackKey}
@@ -395,27 +429,27 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold text-slate-800">
-                Standalone Device API Key Fallback (APK / Windows .exe)
+                Google AI Studio Gemini API Key
               </div>
               <span className="text-[11px] text-slate-500">
-                {serverKeyConfigured
-                  ? 'AI Studio server key active automatically'
-                  : fallbackKeyInput.trim()
-                  ? 'Local device key saved'
-                  : 'Optional for standalone installs'}
+                {fallbackKeyInput.trim()
+                  ? 'Saved in this device'
+                  : envKeyAvailable
+                  ? 'Built-in environment key ready'
+                  : 'Required to analyze videos & files'}
               </span>
             </div>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-              In Google AI Studio this works automatically without entering a key. When installed
-              standalone as an Android APK or Windows .exe, save a personal Gemini API key here
-              (stored only in your device&apos;s browser storage).
+              {MISSING_API_KEY_MESSAGE} Saved locally on your device so SanviBoard calls Gemini
+              directly on Android APK, Windows, and Web.
             </p>
             <div className="mt-2.5 flex items-center gap-2">
               <input
+                ref={apiKeyInputRef}
                 type="password"
                 value={fallbackKeyInput}
                 onChange={(e) => setFallbackKeyInput(e.target.value)}
-                placeholder="Paste Gemini API key (AIza...)"
+                placeholder="Paste Google AI Studio API key (AIza...)"
                 autoComplete="off"
                 className="h-9 min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
               />

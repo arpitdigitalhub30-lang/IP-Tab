@@ -1,3 +1,4 @@
+import { GoogleGenAI } from '@google/genai';
 import JSZip from 'jszip';
 import mammoth from 'mammoth/mammoth.browser.js';
 import type {
@@ -12,11 +13,22 @@ import {
   extractJsonFromText,
   normalizeAiStudyResult,
 } from './aiPrompts';
-import { parseYouTubeUrl, pdfjsLib } from './fileParsers';
+import { normalizeYouTubeUrl, pdfjsLib } from './fileParsers';
 import { isSupportedImageFile, processImportedImage } from './imageProcessor';
 
 const FALLBACK_KEY_STORAGE = 'sanviboard_gemini_api_key';
 const MAX_INLINE_BYTES = 18 * 1024 * 1024; // 18 MB safe inline payload limit
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+export const MISSING_API_KEY_MESSAGE =
+  'Please enter your free Google AI Studio API key to analyze YouTube videos and files.';
+
+export class MissingApiKeyError extends Error {
+  constructor() {
+    super(MISSING_API_KEY_MESSAGE);
+    this.name = 'MissingApiKeyError';
+  }
+}
 
 export function getStoredFallbackApiKey(): string {
   try {
@@ -24,6 +36,36 @@ export function getStoredFallbackApiKey(): string {
   } catch {
     return '';
   }
+}
+
+export function getEnvGeminiApiKey(): string {
+  let processKey = '';
+  try {
+    // Vite statically replaces exact `process.env.GEMINI_API_KEY` at build/dev time
+    const definedKey = process.env.GEMINI_API_KEY;
+    if (typeof definedKey === 'string') {
+      processKey = definedKey.trim();
+    }
+  } catch {
+    // ignore if process is not defined in browser runtime
+  }
+  if (processKey && processKey !== 'MY_GEMINI_API_KEY') {
+    return processKey;
+  }
+
+  const viteKey =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY
+      ? String(import.meta.env.VITE_GEMINI_API_KEY).trim()
+      : '';
+  if (viteKey && viteKey !== 'MY_GEMINI_API_KEY') {
+    return viteKey;
+  }
+
+  return '';
+}
+
+export function resolveClientGeminiApiKey(): string {
+  return getStoredFallbackApiKey() || getEnvGeminiApiKey();
 }
 
 export function setStoredFallbackApiKey(key: string): void {
@@ -310,15 +352,12 @@ export async function prepareFileForAiStudy(
 }
 
 export function prepareYouTubeForAiStudy(rawUrl: string): PreparedStudySource {
-  const parsed = parseYouTubeUrl(rawUrl);
-  if (parsed.type !== 'youtube') {
-    throw new Error('Please paste a valid YouTube link.');
-  }
+  const { videoId, normalizedUrl } = normalizeYouTubeUrl(rawUrl);
   return {
     kind: 'youtube',
-    name: `YouTube Video (${parsed.videoId})`,
-    youtubeUrl: `https://www.youtube.com/watch?v=${parsed.videoId}`,
-    youtubeVideoId: parsed.videoId,
+    name: `YouTube Video (${videoId})`,
+    youtubeUrl: normalizedUrl,
+    youtubeVideoId: videoId,
   };
 }
 
@@ -336,138 +375,63 @@ export function prepareTextForAiStudy(rawText: string): PreparedStudySource {
   };
 }
 
-export async function checkServerAiStatus(): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-  if (window.location.protocol === 'file:' || window.location.protocol === 'capacitor:') {
-    return false;
+function extractReadableApiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown Gemini API error');
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Failed to generate study material from Gemini. Please try again.';
+
+  // Unwrap JSON error payloads sometimes embedded in SDK error messages
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1)) as {
+        error?: { message?: string };
+        message?: string;
+      };
+      const inner = parsed.error?.message || parsed.message;
+      if (inner && typeof inner === 'string') {
+        return inner.trim();
+      }
+    } catch {
+      // keep original message
+    }
   }
+
+  return trimmed;
+}
+
+function isAuthOrQuotaError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('api key is invalid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('429') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota')
+  );
+}
+
+async function fetchYouTubeTitleBestEffort(normalizedUrl: string): Promise<string> {
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 2500);
-    const res = await fetch('/api/ai/status', { signal: controller.signal });
+    const resp = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(normalizedUrl)}&format=json`,
+      { signal: controller.signal }
+    );
     window.clearTimeout(timer);
-    if (!res.ok) return false;
-    const data = (await res.json()) as { serverKeyConfigured?: boolean };
-    return Boolean(data.serverKeyConfigured);
+    if (!resp.ok) return '';
+    const data = (await resp.json()) as { title?: string };
+    return typeof data.title === 'string' ? data.title.trim() : '';
   } catch {
-    return false;
+    return '';
   }
-}
-
-// Direct REST fallback strictly for standalone installed Android APK / Windows .exe when user provides a personal key in localStorage
-async function callGeminiDirectWithFallbackKey(
-  payload: AnalyzeStudyPayload,
-  apiKey: string
-): Promise<AiStudyResult> {
-  const endpoint =
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
-  const prompt = buildStudyPrompt(
-    payload.task,
-    payload.language,
-    payload.sourceName,
-    payload.customInstruction
-  );
-
-  const callRest = async (requestBody: Record<string, unknown>): Promise<string> => {
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify(requestBody),
-    });
-
-    if (!resp.ok) {
-      let errMsg = `Gemini API error (${resp.status})`;
-      try {
-        const errJson = (await resp.json()) as { error?: { message?: string; status?: string } };
-        if (errJson.error?.message) errMsg = errJson.error.message;
-      } catch {
-        // ignore parse error
-      }
-      if (
-        resp.status === 401 ||
-        resp.status === 403 ||
-        errMsg.includes('API_KEY_INVALID') ||
-        errMsg.includes('API key not valid') ||
-        errMsg.includes('PERMISSION_DENIED')
-      ) {
-        throw new Error(
-          'Your Gemini API key is invalid or lacks permission. Please check it in API Key Settings.'
-        );
-      }
-      throw new Error(errMsg);
-    }
-
-    const json = (await resp.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const parts = json.candidates?.[0]?.content?.parts || [];
-    return parts.map((p) => p.text || '').join('');
-  };
-
-  let rawText = '';
-
-  if (payload.sourceType === 'youtube' && payload.youtubeUrl) {
-    try {
-      rawText = await callRest({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { fileData: { fileUri: payload.youtubeUrl } },
-              { text: prompt },
-            ],
-          },
-        ],
-        generationConfig: { responseMimeType: 'application/json' },
-      });
-    } catch (ytErr) {
-      const ytMsg = ytErr instanceof Error ? ytErr.message : String(ytErr);
-      if (ytMsg.includes('API key') || ytMsg.includes('429') || ytMsg.includes('RESOURCE_EXHAUSTED')) {
-        throw ytErr;
-      }
-      rawText = await callRest({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: `Analyze this YouTube educational video: ${payload.youtubeUrl}\n\n${prompt}\n\nRespond ONLY with raw valid JSON.`,
-              },
-            ],
-          },
-        ],
-        tools: [{ google_search: {} }],
-      });
-    }
-  } else {
-    const parts: Array<Record<string, unknown>> = [];
-    if (payload.inlineData) {
-      parts.push({ inlineData: payload.inlineData });
-    }
-    if (payload.textContent) {
-      parts.push({
-        text: `STUDY MATERIAL CONTENT (${payload.sourceName}):\n\n${payload.textContent.slice(0, 180000)}`,
-      });
-    }
-    parts.push({ text: prompt });
-
-    rawText = await callRest({
-      contents: [{ role: 'user', parts }],
-      generationConfig: { responseMimeType: 'application/json' },
-    });
-  }
-
-  const parsed = extractJsonFromText(rawText);
-  return normalizeAiStudyResult(
-    parsed,
-    payload.task,
-    payload.language,
-    payload.sourceName,
-    payload.customInstruction
-  );
 }
 
 export async function analyzeStudyMaterial(
@@ -476,6 +440,11 @@ export async function analyzeStudyMaterial(
   language: OutputLanguage,
   customInstruction?: string
 ): Promise<AiStudyResult> {
+  const apiKey = resolveClientGeminiApiKey();
+  if (!apiKey) {
+    throw new MissingApiKeyError();
+  }
+
   const payload: AnalyzeStudyPayload = {
     sourceType: source.kind,
     sourceName: source.name,
@@ -487,59 +456,105 @@ export async function analyzeStudyMaterial(
     customInstruction,
   };
 
-  const isStandaloneRuntime =
-    typeof window !== 'undefined' &&
-    (window.location.protocol === 'file:' || window.location.protocol === 'capacitor:');
+  const ai = new GoogleGenAI({ apiKey });
+  const prompt = buildStudyPrompt(
+    payload.task,
+    payload.language,
+    payload.sourceName,
+    payload.customInstruction
+  );
 
-  // 1. Primary path: Full-stack server proxy (/api/ai/analyze) using server-side process.env.GEMINI_API_KEY
-  if (!isStandaloneRuntime) {
-    try {
-      const response = await fetch('/api/ai/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+  let rawText = '';
+
+  try {
+    if (payload.sourceType === 'youtube' && payload.youtubeUrl) {
+      const { normalizedUrl } = normalizeYouTubeUrl(payload.youtubeUrl);
+
+      try {
+        const response = await ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { fileData: { fileUri: normalizedUrl } },
+                { text: prompt },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+          },
+        });
+        rawText = (response.text || '').trim();
+        if (!rawText) {
+          throw new Error('Empty response from direct YouTube analysis.');
+        }
+      } catch (ytErr) {
+        const ytMessage = extractReadableApiError(ytErr);
+        if (isAuthOrQuotaError(ytMessage)) {
+          throw new Error(ytMessage);
+        }
+
+        // Automatic fallback for restricted/unlisted videos using Google Search grounding
+        const videoTitle = await fetchYouTubeTitleBestEffort(normalizedUrl);
+        const titleLine = videoTitle ? `\nVideo Title: "${videoTitle}"` : '';
+        const fallbackResponse = await ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Analyze this YouTube educational video using Google Search context:\nYouTube URL: ${normalizedUrl}${titleLine}\n\n${prompt}\n\nRespond ONLY with raw valid JSON (no markdown code fences).`,
+                },
+              ],
+            },
+          ],
+          config: {
+            tools: [{ googleSearch: {} }],
+          },
+        });
+        rawText = (fallbackResponse.text || '').trim();
+      }
+    } else {
+      const parts: Array<
+        | { inlineData: { mimeType: string; data: string } }
+        | { text: string }
+      > = [];
+
+      if (payload.inlineData) {
+        parts.push({ inlineData: payload.inlineData });
+      }
+      if (payload.textContent) {
+        parts.push({
+          text: `STUDY MATERIAL CONTENT (${payload.sourceName}):\n\n${payload.textContent.slice(0, 180000)}`,
+        });
+      }
+      parts.push({ text: prompt });
+
+      const response = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: [{ role: 'user', parts }],
+        config: {
+          responseMimeType: 'application/json',
+        },
       });
-
-      const contentType = response.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        const data = (await response.json()) as {
-          result?: AiStudyResult;
-          error?: string;
-          code?: string;
-        };
-
-        if (response.ok && data.result) {
-          return data.result;
-        }
-
-        // If server key isn't configured, fall through to optional localStorage fallback key
-        if (data.code !== 'NO_SERVER_KEY') {
-          throw new Error(data.error || 'AI analysis failed. Please try again.');
-        }
-      } else if (response.status !== 404 && response.status !== 405) {
-        throw new Error(`Unexpected server response (${response.status}).`);
-      }
-    } catch (err) {
-      // Only fall through to fallback key on network/unreachable server; rethrow real API/validation errors
-      const isNetworkErr =
-        err instanceof TypeError ||
-        (err instanceof Error &&
-          (err.message.includes('Failed to fetch') || err.message.includes('NetworkError')));
-      if (!isNetworkErr) {
-        throw err;
-      }
+      rawText = (response.text || '').trim();
     }
+  } catch (err) {
+    if (err instanceof MissingApiKeyError) {
+      throw err;
+    }
+    throw new Error(extractReadableApiError(err));
   }
 
-  // 2. Standalone APK / Windows .exe Fallback: use user-configured key from localStorage
-  const fallbackKey = getStoredFallbackApiKey();
-  if (!fallbackKey) {
-    throw new Error(
-      isStandaloneRuntime
-        ? 'Gemini API key is missing. Tap the API Key Settings icon in the top-right to add your Gemini API key.'
-        : 'Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets (or tap API Key Settings in the top-right for standalone mode).'
-    );
-  }
-
-  return callGeminiDirectWithFallbackKey(payload, fallbackKey);
+  const parsed = extractJsonFromText(rawText);
+  return normalizeAiStudyResult(
+    parsed,
+    payload.task,
+    payload.language,
+    payload.sourceName,
+    payload.customInstruction
+  );
 }

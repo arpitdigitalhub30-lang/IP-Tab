@@ -3,7 +3,7 @@ import legacy from '@vitejs/plugin-legacy';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 function oklchToRgb(lRaw: string, cRaw: string, hRaw: string, alphaRaw?: string): string {
@@ -131,9 +131,16 @@ function makeCssChrome80Compatible(css: string): string {
   return result;
 }
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, '.', '');
+  const rawKey = (env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+  const fallbackGeminiKey =
+    rawKey && rawKey !== 'MY_GEMINI_API_KEY' ? rawKey : '';
   return {
     base: './',
+    define: {
+      'process.env.GEMINI_API_KEY': JSON.stringify(fallbackGeminiKey),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -189,7 +196,18 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs}'],
+          navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
+            {
+              urlPattern: /^https:\/\/generativelanguage\.googleapis\.com\/.*/i,
+              handler: 'NetworkOnly',
+              method: 'POST',
+            },
+            {
+              urlPattern: /^https:\/\/generativelanguage\.googleapis\.com\/.*/i,
+              handler: 'NetworkOnly',
+              method: 'GET',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

@@ -133,26 +133,48 @@ export function buildStudyPrompt(
 }
 
 export function extractJsonFromText(rawText: string): unknown {
-  const trimmed = rawText.trim();
-  if (!trimmed) {
+  const cleaned = rawText.replace(/^\uFEFF/, '').trim();
+  if (!cleaned) {
     throw new Error('AI returned an empty response. Please try again.');
   }
 
-  // Strip optional markdown code fences
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+  // Strip accidental markdown code fences (```json ... ``` or ``` ... ```)
+  let candidate = cleaned;
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch && fenceMatch[1]) {
+    candidate = fenceMatch[1].trim();
+  } else {
+    candidate = cleaned
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+  }
+
+  const tryParse = (str: string): unknown => {
+    try {
+      return JSON.parse(str);
+    } catch {
+      // Recover from trailing commas occasionally emitted in search-grounded JSON
+      const withoutTrailingCommas = str.replace(/,\s*([}\]])/g, '$1');
+      return JSON.parse(withoutTrailingCommas);
+    }
+  };
 
   try {
-    return JSON.parse(candidate);
+    return tryParse(candidate);
   } catch {
     // Attempt to locate outermost JSON object
     const firstBrace = candidate.indexOf('{');
     const lastBrace = candidate.lastIndexOf('}');
     if (firstBrace !== -1 && lastBrace > firstBrace) {
       const sliced = candidate.slice(firstBrace, lastBrace + 1);
-      return JSON.parse(sliced);
+      try {
+        return tryParse(sliced);
+      } catch {
+        // fall through to clear error below
+      }
     }
-    throw new Error('Could not parse structured study output from AI. Please try again.');
+    throw new Error('Could not parse structured study output from Gemini. Please try generating again.');
   }
 }
 

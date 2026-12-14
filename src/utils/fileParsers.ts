@@ -307,13 +307,17 @@ const ALLOWED_YOUTUBE_HOSTS = new Set([
   'youtube.com',
   'www.youtube.com',
   'm.youtube.com',
+  'music.youtube.com',
   'youtu.be',
   'www.youtu.be',
   'youtube-nocookie.com',
   'www.youtube-nocookie.com',
 ]);
 
-export function parseYouTubeUrl(rawInput: string): ImportedResource {
+export function normalizeYouTubeUrl(rawInput: string): {
+  videoId: string;
+  normalizedUrl: string;
+} {
   const trimmed = rawInput.trim();
   if (!trimmed) {
     throw new Error('Please paste a YouTube video link.');
@@ -354,16 +358,28 @@ export function parseYouTubeUrl(rawInput: string): ImportedResource {
     }
   }
 
+  // Strip any accidental trailing parameters/fragments attached to videoId
+  videoId = videoId.trim().slice(0, 11);
+
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
-    throw new Error('Could not find a valid YouTube video ID in that link.');
+    throw new Error('Could not find a valid 11-character YouTube video ID in that link.');
   }
+
+  return {
+    videoId,
+    normalizedUrl: `https://www.youtube.com/watch?v=${videoId}`,
+  };
+}
+
+export function parseYouTubeUrl(rawInput: string): ImportedResource {
+  const { videoId, normalizedUrl } = normalizeYouTubeUrl(rawInput);
 
   return {
     type: 'youtube',
     name: `YouTube (${videoId})`,
     videoId,
     embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1`,
-    originalUrl: trimmed,
+    originalUrl: normalizedUrl,
   };
 }
 
