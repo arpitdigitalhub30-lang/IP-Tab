@@ -6,6 +6,7 @@ export type ToolType =
   | 'highlighter'
   | 'laser'
   | 'eraser'
+  | 'lasso'
   | 'text'
   | 'select'
   | 'line'
@@ -71,7 +72,40 @@ export interface ImageItem {
   label?: string;
 }
 
-export type CanvasElement = StrokeItem | ShapeItem | TextItem | ImageItem;
+export interface CutoutItem {
+  id: string;
+  kind: 'cutout';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  polygon: Array<{ x: number; y: number }>;
+  src: string;
+}
+
+export interface PolygonMaskItem {
+  id: string;
+  kind: 'polygon-mask';
+  points: Array<{ x: number; y: number }>;
+}
+
+export interface LassoClipboardData {
+  width: number;
+  height: number;
+  /** Polygon vertices relative to (0, 0) top-left of the cutout bounds */
+  relativePolygon: Array<{ x: number; y: number }>;
+  src: string;
+  sourceX?: number;
+  sourceY?: number;
+}
+
+export type CanvasElement =
+  | StrokeItem
+  | ShapeItem
+  | TextItem
+  | ImageItem
+  | CutoutItem
+  | PolygonMaskItem;
 
 export interface BoardPage {
   id: string;
@@ -262,11 +296,11 @@ export const BACKGROUNDS: Array<{
   swatch: string;
   isDark: boolean;
 }> = [
-  { id: 'white', label: 'Plain White', swatch: '#FFFFFF', isDark: false },
-  { id: 'blackboard', label: 'Blackboard', swatch: '#111827', isDark: true },
-  { id: 'chalkboard', label: 'Green Chalk', swatch: '#143B2B', isDark: true },
-  { id: 'grid', label: 'Maths Grid', swatch: '#F8FAFC', isDark: false },
-  { id: 'ruled', label: 'Ruled Lines', swatch: '#FFFDF7', isDark: false },
+  { id: 'white', label: 'Whiteboard', swatch: '#FFFFFF', isDark: false },
+  { id: 'blackboard', label: 'Blackboard', swatch: '#121518', isDark: true },
+  { id: 'chalkboard', label: 'Greenboard', swatch: '#14452F', isDark: true },
+  { id: 'ruled', label: 'Ruled Page', swatch: '#FFFFFF', isDark: false },
+  { id: 'grid', label: 'Maths Grid', swatch: '#FFFFFF', isDark: false },
 ];
 
 export function createBlankPage(index: number, background: BoardBackground = 'white'): BoardPage {

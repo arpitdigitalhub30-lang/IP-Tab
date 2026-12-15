@@ -28,6 +28,7 @@ import {
   type CanvasElement,
   type ImageItem,
   type ImportedResource,
+  type LassoClipboardData,
   type RecordingConfig,
   type RulerState,
   type SetupModalMode,
@@ -78,26 +79,35 @@ export default function App() {
   // Multi-page whiteboard state
   const [pages, setPages] = useState<BoardPage[]>(() => [createBlankPage(1, 'white')]);
   const [activePageIndex, setActivePageIndex] = useState<number>(0);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
+  const [lassoClipboard, setLassoClipboard] = useState<LassoClipboardData | null>(null);
 
-  // Active tool & drawing settings
-  const [settings, setSettings] = useState<ToolSettings>({
-    tool: 'pen',
-    penColor: '#0F172A',
-    penSize: 5,
-    pencilColor: '#334155',
-    pencilSize: 3,
-    highlighterColor: '#FDE047',
-    highlighterSize: 24,
-    laserColor: '#EF4444',
-    eraserMode: 'stroke',
-    eraserSize: 26,
-    shapeColor: '#0F172A',
-    shapeSize: 3.5,
-    textColor: '#0F172A',
-    textSize: 24,
-    palmRejection: false,
-    showGridOverlay: false,
+  // Active tool & drawing settings (restore persisted Only Pen Mode preference)
+  const [settings, setSettings] = useState<ToolSettings>(() => {
+    let savedOnlyPen = false;
+    try {
+      savedOnlyPen = window.localStorage.getItem('sanviboard_only_pen_mode') === 'true';
+    } catch {
+      savedOnlyPen = false;
+    }
+    return {
+      tool: 'pen',
+      penColor: '#0F172A',
+      penSize: 5,
+      pencilColor: '#334155',
+      pencilSize: 3,
+      highlighterColor: '#FDE047',
+      highlighterSize: 24,
+      laserColor: '#EF4444',
+      eraserMode: 'stroke',
+      eraserSize: 26,
+      shapeColor: '#0F172A',
+      shapeSize: 3.5,
+      textColor: '#0F172A',
+      textSize: 24,
+      palmRejection: savedOnlyPen,
+      showGridOverlay: false,
+    };
   });
 
   const { isInstallable, isInstalled, isIOS, isOnline, install } = usePWAInstall();
@@ -260,8 +270,9 @@ export default function App() {
   // Enter YouTube Live Clean Full-Screen Mode (called after user confirms Setup Modal)
   const enterLiveMode = useCallback(async () => {
     setRecordingModalOpen(false);
+    boardRef.current?.commitFloatingSelection();
     setLiveMode(true);
-    setSelectedId(null);
+    setSelectedImageId(null);
     setLiveBannerVisible(true);
     if (liveBannerTimerRef.current) {
       window.clearTimeout(liveBannerTimerRef.current);
@@ -454,7 +465,10 @@ export default function App() {
   );
 
   const handleUndo = useCallback(() => {
-    setSelectedId(null);
+    setSelectedImageId(null);
+    if (boardRef.current?.discardFloatingSelection()) {
+      return;
+    }
     mutateActivePage((page) => {
       if (page.undoStack.length === 0) return page;
       const previous = page.undoStack[page.undoStack.length - 1];
@@ -468,7 +482,8 @@ export default function App() {
   }, [mutateActivePage]);
 
   const handleRedo = useCallback(() => {
-    setSelectedId(null);
+    boardRef.current?.commitFloatingSelection();
+    setSelectedImageId(null);
     mutateActivePage((page) => {
       if (page.redoStack.length === 0) return page;
       const next = page.redoStack[page.redoStack.length - 1];
@@ -483,10 +498,11 @@ export default function App() {
 
   // One-Click Undo-Safe Clear Board: clears ONLY the whiteboard ink layer (preserves placed photos, PDFs & Split-Screen)
   const handleClearPage = useCallback(() => {
-    setSelectedId(null);
+    const clearedFloating = boardRef.current?.discardFloatingSelection() ?? false;
+    setSelectedImageId(null);
     const hasInkToClear = activePage.elements.some((el) => el.kind !== 'image');
     if (!hasInkToClear) {
-      showToast('Board is already clear');
+      showToast(clearedFloating ? 'Board ink cleared' : 'Board is already clear');
       return;
     }
     mutateActivePage((page) => {
@@ -509,34 +525,37 @@ export default function App() {
       const targetDark = isDarkBackground(bg);
       mutateActivePage((page) => ({ ...page, background: bg }));
 
-      // Automatically flip default black/white ink so strokes stay high-contrast and match Bottom Taskbar swatches
+      // Smart Auto Ink Contrast when switching between dark (Blackboard/Greenboard) & light boards
       setSettings((prev) => {
-        const isWhiteInk = (c: string) => {
+        const isLightInk = (c: string) => {
           const u = c.toUpperCase();
-          return u === '#FFFFFF' || u === '#F8FAFC';
+          return u === '#FFFFFF' || u === '#F8FAFC' || u === '#FEF08A';
         };
-        const isBlackInk = (c: string) => {
+        const isDarkInk = (c: string) => {
           const u = c.toUpperCase();
-          return u === '#0F172A' || u === '#000000';
+          return (
+            u === '#0F172A' ||
+            u === '#000000' ||
+            u === '#1E293B' ||
+            u === '#334155' ||
+            u === '#1D4ED8'
+          );
         };
         if (targetDark) {
           return {
             ...prev,
-            penColor: isBlackInk(prev.penColor) ? '#FFFFFF' : prev.penColor,
-            pencilColor:
-              prev.pencilColor === '#334155' || isBlackInk(prev.pencilColor)
-                ? '#FFFFFF'
-                : prev.pencilColor,
-            shapeColor: isBlackInk(prev.shapeColor) ? '#FFFFFF' : prev.shapeColor,
-            textColor: isBlackInk(prev.textColor) ? '#FFFFFF' : prev.textColor,
+            penColor: isDarkInk(prev.penColor) ? '#FFFFFF' : prev.penColor,
+            pencilColor: isDarkInk(prev.pencilColor) ? '#FFFFFF' : prev.pencilColor,
+            shapeColor: isDarkInk(prev.shapeColor) ? '#FFFFFF' : prev.shapeColor,
+            textColor: isDarkInk(prev.textColor) ? '#FFFFFF' : prev.textColor,
           };
         }
         return {
           ...prev,
-          penColor: isWhiteInk(prev.penColor) ? '#0F172A' : prev.penColor,
-          pencilColor: isWhiteInk(prev.pencilColor) ? '#334155' : prev.pencilColor,
-          shapeColor: isWhiteInk(prev.shapeColor) ? '#0F172A' : prev.shapeColor,
-          textColor: isWhiteInk(prev.textColor) ? '#0F172A' : prev.textColor,
+          penColor: isLightInk(prev.penColor) ? '#0F172A' : prev.penColor,
+          pencilColor: isLightInk(prev.pencilColor) ? '#334155' : prev.pencilColor,
+          shapeColor: isLightInk(prev.shapeColor) ? '#0F172A' : prev.shapeColor,
+          textColor: isLightInk(prev.textColor) ? '#0F172A' : prev.textColor,
         };
       });
     },
@@ -545,7 +564,8 @@ export default function App() {
 
   // Page management
   const handleAddPage = useCallback(() => {
-    setSelectedId(null);
+    boardRef.current?.commitFloatingSelection();
+    setSelectedImageId(null);
     const nextIdx = pages.length;
     const newPage = createBlankPage(nextIdx + 1, activePage.background);
     setPages((prev) => [...prev, newPage]);
@@ -553,10 +573,12 @@ export default function App() {
   }, [activePage.background, pages.length]);
 
   const handleDuplicatePage = useCallback(() => {
-    setSelectedId(null);
+    const committed = boardRef.current?.commitFloatingSelection();
+    setSelectedImageId(null);
+    const sourceElements = committed ?? activePage.elements;
     const copy: BoardPage = {
       ...createBlankPage(pages.length + 1, activePage.background),
-      elements: activePage.elements.map((el) => ({
+      elements: sourceElements.map((el) => ({
         ...el,
         id: `${el.id}-copy-${Math.random().toString(36).slice(2, 5)}`,
       })),
@@ -573,7 +595,8 @@ export default function App() {
   const handleDeletePage = useCallback(
     (idx: number) => {
       if (pages.length <= 1) return;
-      setSelectedId(null);
+      boardRef.current?.discardFloatingSelection();
+      setSelectedImageId(null);
       setPages((prev) => prev.filter((_, i) => i !== idx));
       setActivePageIndex((curr) => {
         if (idx < curr) return curr - 1;
@@ -600,17 +623,17 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         handleRedo();
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedImageId) {
         e.preventDefault();
-        handleDeleteElement(selectedId);
-        setSelectedId(null);
+        handleDeleteElement(selectedImageId);
+        setSelectedImageId(null);
       } else if (e.key === 'Escape') {
-        setSelectedId(null);
+        setSelectedImageId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleDeleteElement, handleRedo, handleUndo, selectedId]);
+  }, [handleDeleteElement, handleRedo, handleUndo, selectedImageId]);
 
   // Place image or snipped region onto whiteboard (at optional drop coordinates or inside current view)
   const placeImageOnBoard = useCallback(
@@ -650,7 +673,7 @@ export default function App() {
         label,
       };
       handleAddElement(item);
-      setSelectedId(item.id);
+      setSelectedImageId(item.id);
       setSettings((prev) => ({ ...prev, tool: 'select' }));
       showToast('Added to board — drag or 2-finger pinch to resize');
     },
@@ -686,7 +709,7 @@ export default function App() {
         fontSize: Math.max(18, Math.min(36, settings.textSize)),
       };
       handleAddElement(item);
-      setSelectedId(item.id);
+      setSelectedImageId(null);
       setSettings((prev) => ({ ...prev, tool: 'select' }));
       showToast('Text added to board — drag to move');
     },
@@ -907,12 +930,24 @@ export default function App() {
       if (text && text.trim()) {
         e.preventDefault();
         placeTextOnBoard(text);
+        return;
+      }
+
+      // 4. Fallback to internal Lasso board selection clipboard if available
+      if (lassoClipboard) {
+        e.preventDefault();
+        boardRef.current?.pasteLassoClipboard(lassoClipboard);
       }
     };
 
     window.addEventListener('paste', onGlobalPaste);
     return () => window.removeEventListener('paste', onGlobalPaste);
-  }, [handleImportFiles, placeImageFileOnBoard, placeTextOnBoard]);
+  }, [
+    handleImportFiles,
+    lassoClipboard,
+    placeImageFileOnBoard,
+    placeTextOnBoard,
+  ]);
 
   // Load dragged web image URL cleanly into whiteboard (with text fallback if CORS blocks)
   const handleDropWebImageUrl = useCallback(
@@ -1031,12 +1066,19 @@ export default function App() {
     }
   };
 
-  // Export notes
+  // Export notes (synchronously commits any active floating lasso cutout first)
   const handleExportPNG = async () => {
+    const committed = boardRef.current?.commitFloatingSelection();
+    const pageToExport = committed ? { ...activePage, elements: committed } : activePage;
     const size = boardRef.current?.getSize() || { width: 1280, height: 720 };
     setIsExporting(true);
     try {
-      await exportCurrentPageAsPNG(activePage, size.width, size.height, settings.showGridOverlay);
+      await exportCurrentPageAsPNG(
+        pageToExport,
+        size.width,
+        size.height,
+        settings.showGridOverlay
+      );
       showToast('Exported current page as PNG');
     } catch {
       showToast('Could not export PNG');
@@ -1046,10 +1088,19 @@ export default function App() {
   };
 
   const handleExportPDF = async () => {
+    const committed = boardRef.current?.commitFloatingSelection();
+    const pagesToExport = committed
+      ? pages.map((p, idx) => (idx === activePageIndex ? { ...p, elements: committed } : p))
+      : pages;
     const size = boardRef.current?.getSize() || { width: 1280, height: 720 };
     setIsExporting(true);
     try {
-      await exportAllPagesAsPDF(pages, size.width, size.height, settings.showGridOverlay);
+      await exportAllPagesAsPDF(
+        pagesToExport,
+        size.width,
+        size.height,
+        settings.showGridOverlay
+      );
       showToast(`Exported ${pages.length} page${pages.length > 1 ? 's' : ''} as PDF`);
     } catch {
       showToast('Could not export PDF');
@@ -1337,7 +1388,12 @@ export default function App() {
 
           const drawCompositeFrame = () => {
             const cur = boardRef.current?.getCompositeCanvases();
-            const bgFill = isDarkBackground(activeBgRef.current) ? '#111827' : '#FFFFFF';
+            const bgFill =
+              activeBgRef.current === 'blackboard'
+                ? '#121518'
+                : activeBgRef.current === 'chalkboard'
+                ? '#14452F'
+                : '#FFFFFF';
             compCtx.fillStyle = bgFill;
             compCtx.fillRect(0, 0, compW, compH);
 
@@ -1458,6 +1514,12 @@ export default function App() {
       onDragOver={handleWorkspaceDragOver}
       onDragLeave={handleWorkspaceDragLeave}
       onDrop={handleWorkspaceDrop}
+      onContextMenu={(e) => e.preventDefault()}
+      onAuxClick={(e) => {
+        if (e.button === 1 || e.button === 2 || e.button === 5) {
+          e.preventDefault();
+        }
+      }}
       className="sanvi-fullscreen-shell flex flex-col overflow-hidden bg-[#0B132B] select-none"
     >
       {/* Hidden Global File Import Input */}
@@ -1545,6 +1607,11 @@ export default function App() {
         {/* Primary Blank Whiteboard Canvas */}
         <div
           onContextMenu={(e) => e.preventDefault()}
+          onAuxClick={(e) => {
+            if (e.button === 1 || e.button === 2 || e.button === 5) {
+              e.preventDefault();
+            }
+          }}
           className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
         >
           <WhiteboardCanvas
@@ -1558,11 +1625,14 @@ export default function App() {
             onReplaceElements={handleReplaceElements}
             onUpdateElement={handleUpdateElement}
             onDeleteElement={handleDeleteElement}
-            selectedId={selectedId}
-            onSelectId={setSelectedId}
+            selectedImageId={selectedImageId}
+            onSelectImageId={setSelectedImageId}
+            lassoClipboard={lassoClipboard}
+            onSetLassoClipboard={setLassoClipboard}
+            onToast={showToast}
             onToolChange={(tool) => setSettings((prev) => ({ ...prev, tool }))}
             onZoomChange={setZoomPct}
-            bottomInset={taskbarCollapsed ? 12 : 68}
+            bottomInset={taskbarCollapsed ? 12 : 72}
           />
         </div>
       </div>
@@ -1570,11 +1640,29 @@ export default function App() {
       {/* Reachable Bottom Taskbar + Right-Corner Compact Recording Pill + More Tools Menu */}
       <FloatingToolbar
         settings={settings}
-        onChangeSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+        onChangeSettings={(patch) => {
+          if (typeof patch.palmRejection === 'boolean') {
+            try {
+              window.localStorage.setItem(
+                'sanviboard_only_pen_mode',
+                String(patch.palmRejection)
+              );
+            } catch {
+              // ignore storage errors
+            }
+            showToast(
+              patch.palmRejection
+                ? 'Only Pen Mode ON — finger/palm writing ignored'
+                : 'Only Pen Mode OFF — finger & pen writing enabled'
+            );
+          }
+          setSettings((prev) => ({ ...prev, ...patch }));
+        }}
         pages={pages}
         activePageIndex={activePageIndex}
         onSelectPage={(idx) => {
-          setSelectedId(null);
+          boardRef.current?.commitFloatingSelection();
+          setSelectedImageId(null);
           setActivePageIndex(idx);
         }}
         onAddPage={handleAddPage}

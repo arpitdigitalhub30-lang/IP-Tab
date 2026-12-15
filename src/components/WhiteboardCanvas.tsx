@@ -6,13 +6,24 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Eraser, Move, RotateCw, Trash2 } from 'lucide-react';
+import {
+  ClipboardPaste,
+  Copy,
+  Eraser,
+  Move,
+  RotateCw,
+  Scissors,
+  Trash2,
+} from 'lucide-react';
 import type {
   BoardBackground,
   CanvasElement,
+  CutoutItem,
   ImageItem,
   InkPoint,
   LaserStroke,
+  LassoClipboardData,
+  PolygonMaskItem,
   RulerState,
   ShapeItem,
   StrokeItem,
@@ -21,13 +32,14 @@ import type {
   ToolType,
 } from '../types/board';
 import {
+  capturePolygonCutoutFromInkLayer,
   drawBoardBackground,
+  drawInkElement,
   drawLaserTrails,
-  drawShape,
-  drawSmoothStroke,
-  drawTextItem,
+  getPolygonBounds,
   hitTestErasableElement,
   isDarkBackground,
+  isPointNearPolygon,
   loadImageAsync,
   snapPointToRuler,
   type CanvasViewport,
@@ -54,6 +66,9 @@ export interface WhiteboardCanvasHandle {
   getRect: () => DOMRect | null;
   getViewport: () => CanvasViewport;
   resetViewport: () => void;
+  commitFloatingSelection: () => CanvasElement[] | null;
+  discardFloatingSelection: () => boolean;
+  pasteLassoClipboard: (clipboard: LassoClipboardData) => Promise<void>;
 }
 
 interface WhiteboardCanvasProps {
@@ -70,8 +85,11 @@ interface WhiteboardCanvasProps {
   ) => void;
   onUpdateElement: (id: string, patch: Partial<CanvasElement>, pushUndo?: boolean) => void;
   onDeleteElement: (id: string) => void;
-  selectedId: string | null;
-  onSelectId: (id: string | null) => void;
+  selectedImageId: string | null;
+  onSelectImageId: (id: string | null) => void;
+  lassoClipboard: LassoClipboardData | null;
+  onSetLassoClipboard: (data: LassoClipboardData) => void;
+  onToast?: (msg: string) => void;
   onToolChange?: (tool: ToolType) => void;
   onZoomChange?: (zoomPct: number) => void;
   bottomInset?: number;
@@ -81,31 +99,35 @@ function isStylusPointerType(pointerType: string): boolean {
   return pointerType === 'pen' || pointerType === 'eraser';
 }
 
-function hasSPenBarrelButtonBits(e: React.PointerEvent): boolean {
-  return (
-    e.buttons === 32 ||
-    e.buttons === 2 ||
-    (e.buttons & 32) !== 0 ||
-    (e.buttons & 2) !== 0
-  );
-}
-
-function isSPenEraserEvent(
-  e: React.PointerEvent,
-  includeButtonProp: boolean
-): boolean {
-  const ptrType = e.pointerType as string;
-  if (ptrType === 'eraser') return true;
-  if (ptrType !== 'pen') return false;
-  if (hasSPenBarrelButtonBits(e)) return true;
-  if (includeButtonProp && (e.button === 5 || e.button === 2)) return true;
+const isStylusEraserActive = (e: PointerEvent): boolean => {
+  if (e.pointerType === 'eraser') return true;
+  if (e.pointerType === 'pen') {
+    const hasEraserBit = (e.buttons & 32) !== 0;
+    const hasSecondaryBit = (e.buttons & 2) !== 0;
+    const isBarrelButton = e.button === 5 || e.button === 2;
+    return hasEraserBit || hasSecondaryBit || isBarrelButton;
+  }
   return false;
-}
+};
 
 interface TextDraft {
   x: number;
   y: number;
   value: string;
+}
+
+interface FloatingLassoSelection {
+  id: string;
+  sourcePolygon: Array<{ x: number; y: number }> | null;
+  polygon: Array<{ x: number; y: number }>;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  src: string;
+  hasMoved: boolean;
+  detachedFromSource: boolean;
+  baselineElements: CanvasElement[];
 }
 
 type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
@@ -122,8 +144,11 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       onReplaceElements,
       onUpdateElement,
       onDeleteElement,
-      selectedId,
-      onSelectId,
+      selectedImageId,
+      onSelectImageId,
+      lassoClipboard,
+      onSetLassoClipboard,
+      onToast,
       onToolChange,
       onZoomChange,
       bottomInset = 68,
@@ -168,13 +193,31 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     const activePointerTypeRef = useRef<string>('');
     const activeStrokeRef = useRef<StrokeItem | null>(null);
     const activeShapeRef = useRef<ShapeItem | null>(null);
+    const activeLassoRef = useRef<Array<{ x: number; y: number }> | null>(null);
+
+    // Floating Pixel-Accurate Polygon Lasso Selection
+    const [floatingSelection, setFloatingSelection] =
+      useState<FloatingLassoSelection | null>(null);
+    const floatingSelectionRef = useRef<FloatingLassoSelection | null>(null);
+    const [isDraggingSelection, setIsDraggingSelection] = useState<boolean>(false);
+    const floatingDragRef = useRef<{
+      pointerId: number;
+      startWorldX: number;
+      startWorldY: number;
+      origX: number;
+      origY: number;
+      origPolygon: Array<{ x: number; y: number }>;
+      moved: boolean;
+    } | null>(null);
+    const pasteCycleRef = useRef<number>(0);
+
     const isStrokeErasingRef = useRef<boolean>(false);
     const erasedAnyInDragRef = useRef<boolean>(false);
     const elementsSnapshotRef = useRef<CanvasElement[]>(elements);
     const workingElementsRef = useRef<CanvasElement[]>(elements);
     const cursorPosRef = useRef<{ x: number; y: number } | null>(null);
 
-    // Samsung S-Pen side-button (barrel) automatic Eraser switching state
+    // Samsung S-Pen / Stylus side-button automatic Eraser switching state
     const previousToolRef = useRef<ToolType | null>(null);
     const sPenBarrelActiveRef = useRef<boolean>(false);
     const settingsToolRef = useRef<ToolType>(settings.tool);
@@ -248,10 +291,10 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       origViewY: number;
     } | null>(null);
 
-    // Fading laser trails
+    // Fading laser trails & animated lasso outline RAF
     const laserTrailsRef = useRef<LaserStroke[]>([]);
     const activeLaserRef = useRef<LaserStroke | null>(null);
-    const laserRafRef = useRef<number | null>(null);
+    const liveAnimRafRef = useRef<number | null>(null);
 
     // Drag/Resize state for placed images/text in Select mode
     const itemDragRef = useRef<{
@@ -273,93 +316,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       workingElementsRef.current = elements;
     }, [elements]);
 
-    useImperativeHandle(
-      ref,
-      () => ({
-        getCompositeCanvases: () => ({
-          bg: bgCanvasRef.current,
-          ink: inkCanvasRef.current,
-          live: liveCanvasRef.current,
-          width: size.width,
-          height: size.height,
-        }),
-        getSize: () => size,
-        getRect: () => containerRef.current?.getBoundingClientRect() ?? null,
-        getViewport: () => viewRef.current,
-        resetViewport,
-      }),
-      [resetViewport, size]
-    );
-
-    // Track Spacebar for Laptop Space + Drag panning
-    useEffect(() => {
-      const onKeyDown = (e: KeyboardEvent) => {
-        if (e.code !== 'Space') return;
-        const tag = (e.target as HTMLElement)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-        e.preventDefault();
-        if (!spacePressedRef.current) {
-          spacePressedRef.current = true;
-          setSpacePressed(true);
-        }
-      };
-      const onKeyUp = (e: KeyboardEvent) => {
-        if (e.code !== 'Space') return;
-        spacePressedRef.current = false;
-        setSpacePressed(false);
-      };
-      const onBlur = () => {
-        spacePressedRef.current = false;
-        setSpacePressed(false);
-      };
-      window.addEventListener('keydown', onKeyDown);
-      window.addEventListener('keyup', onKeyUp);
-      window.addEventListener('blur', onBlur);
-      return () => {
-        window.removeEventListener('keydown', onKeyDown);
-        window.removeEventListener('keyup', onKeyUp);
-        window.removeEventListener('blur', onBlur);
-      };
-    }, []);
-
-    // Laptop Ctrl+Wheel / Trackpad Pinch-to-Zoom & Trackpad Pan
-    useEffect(() => {
-      const el = containerRef.current;
-      if (!el) return;
-
-      const handleWheel = (e: WheelEvent) => {
-        e.preventDefault();
-        const rect = el.getBoundingClientRect();
-        const sx = e.clientX - rect.left;
-        const sy = e.clientY - rect.top;
-        const curr = viewRef.current;
-
-        if (e.ctrlKey || e.metaKey) {
-          // Smooth exponential zoom centered on mouse cursor / trackpad pinch focal point
-          const zoomFactor = Math.exp(-e.deltaY * 0.0045);
-          const nextScale = clampZoom(curr.scale * zoomFactor);
-          const worldX = (sx - curr.x) / curr.scale;
-          const worldY = (sy - curr.y) / curr.scale;
-          applyView({
-            scale: nextScale,
-            x: sx - worldX * nextScale,
-            y: sy - worldY * nextScale,
-          });
-        } else {
-          // Smooth trackpad / wheel pan
-          applyView({
-            scale: curr.scale,
-            x: curr.x - e.deltaX,
-            y: curr.y - e.deltaY,
-          });
-        }
-      };
-
-      el.addEventListener('wheel', handleWheel, { passive: false });
-      return () => el.removeEventListener('wheel', handleWheel);
-    }, [applyView]);
-
-    // Observe container resize accurately (handles split-screen divider drags, mobile rotation, TV/panel resolution & fullscreen switches!)
+    // Observe container resize accurately (split-screen drags, mobile rotation, TV/panel resolution & fullscreen)
     useEffect(() => {
       const el = containerRef.current;
       if (!el) return;
@@ -368,7 +325,9 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         const rect = el.getBoundingClientRect();
         const w = Math.max(1, Math.round(rect.width));
         const h = Math.max(1, Math.round(rect.height));
-        setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+        setSize((prev) =>
+          prev.width === w && prev.height === h ? prev : { width: w, height: h }
+        );
       };
       const scheduleUpdate = () => {
         if (rafId) cancelAnimationFrame(rafId);
@@ -390,11 +349,13 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       };
     }, []);
 
-    // Preload any new ImageItem sources
+    // Preload ImageItem and CutoutItem sources
     useEffect(() => {
-      const imageItems = elements.filter((e): e is ImageItem => e.kind === 'image');
+      const mediaItems = elements.filter(
+        (e): e is ImageItem | CutoutItem => e.kind === 'image' || e.kind === 'cutout'
+      );
       let cancelled = false;
-      for (const item of imageItems) {
+      for (const item of mediaItems) {
         if (!imageCacheRef.current.has(item.src)) {
           loadImageAsync(item.src)
             .then((img) => {
@@ -448,7 +409,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       []
     );
 
-    // 1. Render Background + Full-Resolution Images Layer (crisp at any zoom!)
+    // 1. Render Background + Full-Resolution Base Images Layer (strictly separate from ink layer!)
     useEffect(() => {
       const ctx = syncCanvasBacking(bgCanvasRef.current);
       if (!ctx) return;
@@ -480,7 +441,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       view,
     ]);
 
-    // 2. Render Committed Ink, Shapes & Text Layer (vector-crisp at 50%–400%)
+    // 2. Render Committed Ink, Shapes, Text, Cutouts & Polygon Masks Layer
     const redrawInkLayer = useCallback(
       (list: CanvasElement[], vp: CanvasViewport = viewRef.current) => {
         const ctx = syncCanvasBacking(inkCanvasRef.current);
@@ -490,13 +451,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         ctx.save();
         applyWorldTransform(ctx, vp);
         for (const el of list) {
-          if (el.kind === 'stroke') {
-            drawSmoothStroke(ctx, el);
-          } else if (el.kind === 'shape') {
-            drawShape(ctx, el);
-          } else if (el.kind === 'text') {
-            drawTextItem(ctx, el);
-          }
+          drawInkElement(ctx, el, imageCacheRef.current);
         }
         ctx.restore();
       },
@@ -504,40 +459,127 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     );
 
     useEffect(() => {
-      redrawInkLayer(elements, view);
-    }, [elements, redrawInkLayer, view]);
+      const sel = floatingSelectionRef.current;
+      if (sel && sel.detachedFromSource && sel.sourcePolygon) {
+        // Keep source mask applied on ink layer while floating cutout is being dragged/positioned
+        const masked: CanvasElement[] = [
+          ...elements,
+          {
+            id: `mask-live-${sel.id}`,
+            kind: 'polygon-mask',
+            points: sel.sourcePolygon,
+          },
+        ];
+        workingElementsRef.current = masked;
+        redrawInkLayer(masked, view);
+      } else {
+        redrawInkLayer(elements, view);
+      }
+    }, [elements, imageVersion, redrawInkLayer, view]);
 
-    // 3. Render Live Layer (active stroke, shape preview, laser trails, eraser cursor)
+    // 3. Render Live Layer (active stroke, shape preview, freeform lasso loop & cutout, laser trails, eraser cursor)
     const redrawLiveLayer = useCallback(() => {
       const ctx = syncCanvasBacking(liveCanvasRef.current);
       if (!ctx) return;
       ctx.clearRect(0, 0, size.width, size.height);
 
       const vp = viewRef.current;
+      const now = performance.now();
       ctx.save();
       applyWorldTransform(ctx, vp);
 
       if (activeStrokeRef.current) {
         if (activeStrokeRef.current.tool === 'area-eraser') {
-          // For area-eraser, apply directly onto inkCanvas preview while also showing cursor ring
           const inkCtx = syncCanvasBacking(inkCanvasRef.current);
           if (inkCtx) {
             inkCtx.save();
             applyWorldTransform(inkCtx, vp);
-            drawSmoothStroke(inkCtx, activeStrokeRef.current);
+            drawInkElement(inkCtx, activeStrokeRef.current, imageCacheRef.current);
             inkCtx.restore();
           }
         } else {
-          drawSmoothStroke(ctx, activeStrokeRef.current);
+          drawInkElement(ctx, activeStrokeRef.current, imageCacheRef.current);
         }
       }
 
       if (activeShapeRef.current) {
-        drawShape(ctx, activeShapeRef.current);
+        drawInkElement(ctx, activeShapeRef.current, imageCacheRef.current);
+      }
+
+      // Draw active freehand Lasso drawing path (animated dashed curve)
+      if (activeLassoRef.current && activeLassoRef.current.length > 1) {
+        const pts = activeLassoRef.current;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+        ctx.fill();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = Math.max(1.25, 2.2 / vp.scale);
+        ctx.setLineDash([7 / vp.scale, 5 / vp.scale]);
+        ctx.lineDashOffset = -(now * 0.03) / vp.scale;
+        ctx.strokeStyle = isDarkBackground(background) ? '#38BDF8' : '#0284C7';
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Draw lifted Floating Freeform Polygon Cutout + subtle glowing dashed outline (NO rectangular box!)
+      const sel = floatingSelectionRef.current;
+      if (sel && sel.polygon.length >= 3) {
+        if (sel.detachedFromSource) {
+          const img = imageCacheRef.current.get(sel.src);
+          if (img) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.globalAlpha = 1;
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, sel.x, sel.y, sel.width, sel.height);
+            ctx.restore();
+          }
+        }
+
+        const poly = sel.polygon;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(poly[0].x, poly[0].y);
+        for (let i = 1; i < poly.length; i++) {
+          ctx.lineTo(poly[i].x, poly[i].y);
+        }
+        ctx.closePath();
+
+        // Faint interior tint
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+        ctx.fill();
+
+        // Subtle glowing halo strictly along the exact freeform polygon
+        ctx.shadowColor = isDarkBackground(background)
+          ? 'rgba(56, 189, 248, 0.85)'
+          : 'rgba(2, 132, 199, 0.55)';
+        ctx.shadowBlur = 7 / vp.scale;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = Math.max(1.3, 2.3 / vp.scale);
+        ctx.strokeStyle = isDarkBackground(background)
+          ? 'rgba(56, 189, 248, 0.42)'
+          : 'rgba(2, 132, 199, 0.35)';
+        ctx.stroke();
+
+        // Crisp animated marching-ants dashed outline
+        ctx.shadowBlur = 0;
+        ctx.setLineDash([7 / vp.scale, 5 / vp.scale]);
+        ctx.lineDashOffset = -(now * 0.025) / vp.scale;
+        ctx.strokeStyle = isDarkBackground(background) ? '#38BDF8' : '#0284C7';
+        ctx.stroke();
+        ctx.restore();
       }
 
       // Draw fading laser trails
-      const now = performance.now();
       if (laserTrailsRef.current.length > 0) {
         const stillActive = drawLaserTrails(ctx, laserTrailsRef.current, now, 2000);
         if (!stillActive) {
@@ -545,7 +587,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         }
       }
 
-      // Draw eraser ring cursor sized accurately to settings.eraserSize
+      // Draw live eraser ring cursor sized accurately to settings.eraserSize
       if (
         (settings.tool === 'eraser' ||
           isStrokeErasingRef.current ||
@@ -558,9 +600,9 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.strokeStyle = isDarkBackground(background)
-          ? 'rgba(248,250,252,0.85)'
-          : 'rgba(15,23,42,0.75)';
-        ctx.lineWidth = Math.max(0.75, 1.5 / vp.scale);
+          ? 'rgba(248,250,252,0.88)'
+          : 'rgba(15,23,42,0.78)';
+        ctx.lineWidth = Math.max(0.85, 1.6 / vp.scale);
         ctx.setLineDash([4 / vp.scale, 3 / vp.scale]);
         ctx.stroke();
         ctx.restore();
@@ -570,7 +612,6 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
     }, [
       applyWorldTransform,
       background,
-      settings.eraserMode,
       settings.eraserSize,
       settings.tool,
       size,
@@ -579,34 +620,343 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
     useEffect(() => {
       redrawLiveLayer();
-    }, [redrawLiveLayer, view]);
+    }, [redrawLiveLayer, view, floatingSelection]);
 
-    // Laser animation loop
-    const startLaserLoop = useCallback(() => {
-      if (laserRafRef.current !== null) return;
+    // Unified live animation loop for fading laser trails AND animated freeform lasso outlines
+    const startLiveAnimationLoop = useCallback(() => {
+      if (liveAnimRafRef.current !== null) return;
       const tick = () => {
         redrawLiveLayer();
         const now = performance.now();
         laserTrailsRef.current = laserTrailsRef.current.filter((trail) =>
           trail.points.some((p) => now - p.timestamp < 2050)
         );
-        if (laserTrailsRef.current.length > 0 || activeLaserRef.current) {
-          laserRafRef.current = requestAnimationFrame(tick);
+        const needsAnim =
+          laserTrailsRef.current.length > 0 ||
+          activeLaserRef.current !== null ||
+          activeLassoRef.current !== null ||
+          floatingSelectionRef.current !== null;
+        if (needsAnim) {
+          liveAnimRafRef.current = requestAnimationFrame(tick);
         } else {
-          laserRafRef.current = null;
+          liveAnimRafRef.current = null;
           redrawLiveLayer();
         }
       };
-      laserRafRef.current = requestAnimationFrame(tick);
+      liveAnimRafRef.current = requestAnimationFrame(tick);
     }, [redrawLiveLayer]);
 
     useEffect(() => {
       return () => {
-        if (laserRafRef.current !== null) {
-          cancelAnimationFrame(laserRafRef.current);
+        if (liveAnimRafRef.current !== null) {
+          cancelAnimationFrame(liveAnimRafRef.current);
         }
       };
     }, []);
+
+    // Commit floating freeform cutout back onto the ink layer cleanly (with single Undo step)
+    const commitFloatingSelection = useCallback((): CanvasElement[] | null => {
+      const sel = floatingSelectionRef.current;
+      if (!sel) return null;
+      floatingSelectionRef.current = null;
+      setFloatingSelection(null);
+
+      if (sel.hasMoved || sel.detachedFromSource) {
+        const nextElements: CanvasElement[] = [...sel.baselineElements];
+        if (sel.sourcePolygon) {
+          const mask: PolygonMaskItem = {
+            id: `mask-${sel.id}`,
+            kind: 'polygon-mask',
+            points: sel.sourcePolygon,
+          };
+          nextElements.push(mask);
+        }
+        const cutout: CutoutItem = {
+          id: `cutout-${sel.id}`,
+          kind: 'cutout',
+          x: sel.x,
+          y: sel.y,
+          width: sel.width,
+          height: sel.height,
+          polygon: sel.polygon,
+          src: sel.src,
+        };
+        nextElements.push(cutout);
+        workingElementsRef.current = nextElements;
+        onReplaceElements(nextElements, true, sel.baselineElements);
+        redrawLiveLayer();
+        return nextElements;
+      } else {
+        workingElementsRef.current = sel.baselineElements;
+        redrawInkLayer(sel.baselineElements);
+        redrawLiveLayer();
+        return null;
+      }
+    }, [onReplaceElements, redrawInkLayer, redrawLiveLayer]);
+
+    // Discard uncommitted floating selection (used when Undo or Clear Page triggers)
+    const discardFloatingSelection = useCallback((): boolean => {
+      const sel = floatingSelectionRef.current;
+      if (!sel) return false;
+      const wasModified = sel.hasMoved || sel.detachedFromSource;
+      floatingSelectionRef.current = null;
+      setFloatingSelection(null);
+      workingElementsRef.current = sel.baselineElements;
+      redrawInkLayer(sel.baselineElements);
+      redrawLiveLayer();
+      return wasModified;
+    }, [redrawInkLayer, redrawLiveLayer]);
+
+    // Paste copied/cut freeform cutout as an immediately movable floating selection
+    const pasteLassoClipboard = useCallback(
+      async (clipboard: LassoClipboardData) => {
+        if (floatingSelectionRef.current) {
+          commitFloatingSelection();
+        }
+        try {
+          if (!imageCacheRef.current.has(clipboard.src)) {
+            const img = await loadImageAsync(clipboard.src);
+            imageCacheRef.current.set(clipboard.src, img);
+          }
+        } catch {
+          onToast?.('Could not paste selection');
+          return;
+        }
+
+        pasteCycleRef.current += 1;
+        const step = (((pasteCycleRef.current - 1) % 6) + 1) * 28;
+        const vp = viewRef.current;
+        const visMinX = -vp.x / vp.scale;
+        const visMinY = -vp.y / vp.scale;
+        const visMaxX = (size.width - vp.x) / vp.scale;
+        const visMaxY = (size.height - vp.y) / vp.scale;
+
+        let targetX =
+          typeof clipboard.sourceX === 'number'
+            ? clipboard.sourceX + step
+            : visMinX + (visMaxX - visMinX - clipboard.width) / 2;
+        let targetY =
+          typeof clipboard.sourceY === 'number'
+            ? clipboard.sourceY + step
+            : visMinY + (visMaxY - visMinY - clipboard.height) / 2;
+
+        // If original source location is off-screen or on another page, center cleanly inside current view
+        const outOfView =
+          targetX + clipboard.width < visMinX + 24 ||
+          targetX > visMaxX - 24 ||
+          targetY + clipboard.height < visMinY + 24 ||
+          targetY > visMaxY - 24;
+        if (outOfView) {
+          targetX = visMinX + (visMaxX - visMinX - clipboard.width) / 2 + (step - 28) * 0.5;
+          targetY = visMinY + (visMaxY - visMinY - clipboard.height) / 2 + (step - 28) * 0.5;
+        }
+
+        const nextSel: FloatingLassoSelection = {
+          id: `paste-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          sourcePolygon: null,
+          polygon: clipboard.relativePolygon.map((p) => ({
+            x: p.x + targetX,
+            y: p.y + targetY,
+          })),
+          x: targetX,
+          y: targetY,
+          width: clipboard.width,
+          height: clipboard.height,
+          src: clipboard.src,
+          hasMoved: true,
+          detachedFromSource: true,
+          baselineElements: workingElementsRef.current,
+        };
+
+        floatingSelectionRef.current = nextSel;
+        setFloatingSelection(nextSel);
+        if (settingsToolRef.current !== 'lasso') {
+          onToolChange?.('lasso');
+        }
+        startLiveAnimationLoop();
+        onToast?.('Pasted freeform selection — drag to move');
+      },
+      [commitFloatingSelection, onToast, onToolChange, size.height, size.width, startLiveAnimationLoop]
+    );
+
+    // Stamp any active floating selection automatically when switching away from Lasso tool
+    useEffect(() => {
+      if (settings.tool !== 'lasso' && floatingSelectionRef.current) {
+        commitFloatingSelection();
+      }
+    }, [commitFloatingSelection, settings.tool]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        getCompositeCanvases: () => ({
+          bg: bgCanvasRef.current,
+          ink: inkCanvasRef.current,
+          live: liveCanvasRef.current,
+          width: size.width,
+          height: size.height,
+        }),
+        getSize: () => size,
+        getRect: () => containerRef.current?.getBoundingClientRect() ?? null,
+        getViewport: () => viewRef.current,
+        resetViewport,
+        commitFloatingSelection,
+        discardFloatingSelection,
+        pasteLassoClipboard,
+      }),
+      [
+        commitFloatingSelection,
+        discardFloatingSelection,
+        pasteLassoClipboard,
+        resetViewport,
+        size,
+      ]
+    );
+
+    // Track Spacebar for Laptop Space + Drag panning & Delete/Ctrl+C/Ctrl+X for floating lasso
+    useEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+        if (e.code === 'Space') {
+          e.preventDefault();
+          if (!spacePressedRef.current) {
+            spacePressedRef.current = true;
+            setSpacePressed(true);
+          }
+          return;
+        }
+
+        const sel = floatingSelectionRef.current;
+        if (!sel) return;
+
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          commitFloatingSelection();
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          floatingSelectionRef.current = null;
+          setFloatingSelection(null);
+          if (sel.sourcePolygon) {
+            const nextElements: CanvasElement[] = [
+              ...sel.baselineElements,
+              {
+                id: `mask-${sel.id}`,
+                kind: 'polygon-mask',
+                points: sel.sourcePolygon,
+              },
+            ];
+            workingElementsRef.current = nextElements;
+            onReplaceElements(nextElements, true, sel.baselineElements);
+          } else {
+            workingElementsRef.current = sel.baselineElements;
+            redrawInkLayer(sel.baselineElements);
+          }
+          redrawLiveLayer();
+          onToast?.('Deleted selection — tap Undo to restore');
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+          e.preventDefault();
+          onSetLassoClipboard({
+            width: sel.width,
+            height: sel.height,
+            relativePolygon: sel.polygon.map((p) => ({ x: p.x - sel.x, y: p.y - sel.y })),
+            src: sel.src,
+            sourceX: sel.x,
+            sourceY: sel.y,
+          });
+          onToast?.('Copied freeform selection');
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+          e.preventDefault();
+          onSetLassoClipboard({
+            width: sel.width,
+            height: sel.height,
+            relativePolygon: sel.polygon.map((p) => ({ x: p.x - sel.x, y: p.y - sel.y })),
+            src: sel.src,
+            sourceX: sel.x,
+            sourceY: sel.y,
+          });
+          floatingSelectionRef.current = null;
+          setFloatingSelection(null);
+          if (sel.sourcePolygon) {
+            const nextElements: CanvasElement[] = [
+              ...sel.baselineElements,
+              {
+                id: `mask-${sel.id}`,
+                kind: 'polygon-mask',
+                points: sel.sourcePolygon,
+              },
+            ];
+            workingElementsRef.current = nextElements;
+            onReplaceElements(nextElements, true, sel.baselineElements);
+          } else {
+            workingElementsRef.current = sel.baselineElements;
+            redrawInkLayer(sel.baselineElements);
+          }
+          redrawLiveLayer();
+          onToast?.('Cut freeform selection');
+        }
+      };
+      const onKeyUp = (e: KeyboardEvent) => {
+        if (e.code !== 'Space') return;
+        spacePressedRef.current = false;
+        setSpacePressed(false);
+      };
+      const onBlur = () => {
+        spacePressedRef.current = false;
+        setSpacePressed(false);
+      };
+      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('keyup', onKeyUp);
+      window.addEventListener('blur', onBlur);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', onKeyUp);
+        window.removeEventListener('blur', onBlur);
+      };
+    }, [
+      commitFloatingSelection,
+      onReplaceElements,
+      onSetLassoClipboard,
+      onToast,
+      redrawInkLayer,
+      redrawLiveLayer,
+    ]);
+
+    // Laptop Ctrl+Wheel / Trackpad Pinch-to-Zoom & Trackpad Pan
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el) return;
+
+      const handleWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const curr = viewRef.current;
+
+        if (e.ctrlKey || e.metaKey) {
+          const zoomFactor = Math.exp(-e.deltaY * 0.0045);
+          const nextScale = clampZoom(curr.scale * zoomFactor);
+          const worldX = (sx - curr.x) / curr.scale;
+          const worldY = (sy - curr.y) / curr.scale;
+          applyView({
+            scale: nextScale,
+            x: sx - worldX * nextScale,
+            y: sy - worldY * nextScale,
+          });
+        } else {
+          applyView({
+            scale: curr.scale,
+            x: curr.x - e.deltaX,
+            y: curr.y - e.deltaY,
+          });
+        }
+      };
+
+      el.addEventListener('wheel', handleWheel, { passive: false });
+      return () => el.removeEventListener('wheel', handleWheel);
+    }, [applyView]);
 
     // Focus textarea when textDraft opens
     useEffect(() => {
@@ -685,6 +1035,9 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       }
       activeStrokeRef.current = null;
       activeShapeRef.current = null;
+      activeLassoRef.current = null;
+      floatingDragRef.current = null;
+      setIsDraggingSelection(false);
       activePointerIdRef.current = null;
       activePointerTypeRef.current = '';
       itemDragRef.current = null;
@@ -719,10 +1072,9 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       const wMid = { x: (w1.x + w2.x) / 2, y: (w1.y + w2.y) / 2 };
       const pad = 20 / viewRef.current.scale;
 
-      // Priority 1: currently selected image if midpoint or either finger touches it
-      if (selectedId) {
+      if (selectedImageId) {
         const sel = workingElementsRef.current.find(
-          (el): el is ImageItem => el.kind === 'image' && el.id === selectedId
+          (el): el is ImageItem => el.kind === 'image' && el.id === selectedImageId
         );
         if (
           sel &&
@@ -734,7 +1086,6 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         }
       }
 
-      // Priority 2: any image directly pinched with both fingers (or midpoint in select mode)
       const list = workingElementsRef.current;
       for (let i = list.length - 1; i >= 0; i--) {
         const el = list[i];
@@ -758,8 +1109,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
       const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
 
-      // Cancel any stray 1-finger touch stroke that started right before 2nd finger landed
-      if (activePointerTypeRef.current === 'touch' || itemDragRef.current) {
+      if (activePointerTypeRef.current === 'touch' || itemDragRef.current || floatingDragRef.current) {
         cancelActiveTouchAction();
       }
       suppressTouchUntilAllUpRef.current = true;
@@ -767,7 +1117,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       const targetImage = findPinchedImage(p1, p2);
       if (targetImage) {
         boardPinchRef.current = null;
-        onSelectId(targetImage.id);
+        onSelectImageId(targetImage.id);
         elementsSnapshotRef.current = workingElementsRef.current;
         const wMid = screenToWorld(mid.x, mid.y);
         imagePinchRef.current = {
@@ -794,6 +1144,36 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         worldAnchorX: (mid.x - vp.x) / vp.scale,
         worldAnchorY: (mid.y - vp.y) / vp.scale,
       };
+    };
+
+    const startFloatingLassoDrag = (
+      e: React.PointerEvent<HTMLElement>,
+      fromActionBar: boolean
+    ) => {
+      const sel = floatingSelectionRef.current;
+      if (!sel) return;
+      if (!fromActionBar) {
+        if (e.pointerType === 'touch' && touchPointersRef.current.size > 0) return;
+        if (settings.palmRejection && e.pointerType === 'touch') return;
+      }
+      e.stopPropagation();
+      const sc = getScreenCoords(e.clientX, e.clientY);
+      const pos = screenToWorld(sc.x, sc.y);
+      try {
+        containerRef.current?.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore pointer capture restrictions on older WebViews
+      }
+      floatingDragRef.current = {
+        pointerId: e.pointerId,
+        startWorldX: pos.x,
+        startWorldY: pos.y,
+        origX: sel.x,
+        origY: sel.y,
+        origPolygon: sel.polygon.map((p) => ({ ...p })),
+        moved: false,
+      };
+      setIsDraggingSelection(true);
     };
 
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -834,29 +1214,38 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         return;
       }
 
-      // S-Pen side-button / barrel eraser detection (pointerType 'pen' or 'eraser')
+      // S-Pen / Stylus side-button / barrel eraser detection (ALWAYS active whether Only Pen is ON or OFF!)
       const isStylus = isStylusPointerType(e.pointerType);
-      const isBarrelEraser = isSPenEraserEvent(e, true);
+      const isBarrelEraser = isStylusEraserActive(e.nativeEvent);
       let restoredTool: ToolType | null = null;
 
       if (isBarrelEraser) {
         e.preventDefault();
+        if (floatingSelectionRef.current) {
+          commitFloatingSelection();
+        }
         activateSPenEraser();
       } else if (isStylus && sPenBarrelActiveRef.current) {
-        // S-Pen touched down without side button: ensure previous tool is restored immediately
         restoredTool = restoreToolAfterSPenEraser();
       }
 
-      // Only primary button or S-Pen barrel eraser (button 5 / 2 or buttons 32 / 2 or eraser tip)
+      // Only primary button or S-Pen barrel eraser
       if (e.button !== 0 && !isBarrelEraser) return;
 
-      // Palm rejection for S-Pen: ignore 1-finger touch drawing if palmRejection is active
       const activeToolForDown: ToolType = isBarrelEraser
         ? 'eraser'
         : restoredTool ?? settings.tool;
 
-      if (settings.palmRejection && e.pointerType === 'touch' && activeToolForDown !== 'select') {
-        return;
+      // Respect Only Pen Mode strictly (always allow stylus side-button erasing)
+      if (settings.palmRejection && !isBarrelEraser) {
+        if (activeToolForDown === 'lasso') {
+          // Prompt spec: when Only Pen is ON, allow lasso drawing only via pointerType === 'pen'
+          if (e.pointerType !== 'pen') return;
+        } else if (activeToolForDown !== 'select') {
+          if (!isStylusPointerType(e.pointerType)) {
+            return;
+          }
+        }
       }
 
       if (textDraft) {
@@ -866,8 +1255,57 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
       const pos = screenToWorld(screenPos.x, screenPos.y);
 
+      // True Freeform Polygon Lasso Tool
+      if (activeToolForDown === 'lasso') {
+        if (selectedImageId) {
+          onSelectImageId(null);
+        }
+
+        const curFloating = floatingSelectionRef.current;
+        if (curFloating) {
+          // If pointer lands inside the selected freeform polygon, drag it directly!
+          if (isPointNearPolygon(pos.x, pos.y, curFloating.polygon, 8 / viewRef.current.scale)) {
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            floatingDragRef.current = {
+              pointerId: e.pointerId,
+              startWorldX: pos.x,
+              startWorldY: pos.y,
+              origX: curFloating.x,
+              origY: curFloating.y,
+              origPolygon: curFloating.polygon.map((p) => ({ ...p })),
+              moved: false,
+            };
+            setIsDraggingSelection(true);
+            return;
+          }
+
+          // Tapped outside the selected freeform polygon -> stamp/commit it onto the ink layer first
+          commitFloatingSelection();
+        }
+
+        // Begin drawing a fresh freehand lasso polygon loop
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        activePointerIdRef.current = e.pointerId;
+        activePointerTypeRef.current = e.pointerType;
+        activeLassoRef.current = [{ x: pos.x, y: pos.y }];
+        startLiveAnimationLoop();
+        return;
+      }
+
+      // If switching to any other tool while a floating cutout exists, stamp it cleanly
+      if (floatingSelectionRef.current) {
+        commitFloatingSelection();
+      }
+
       if (activeToolForDown === 'select') {
-        // Check if clicking an image or text element (top-most first)
         for (let i = elements.length - 1; i >= 0; i--) {
           const el = elements[i];
           if (el.kind === 'image') {
@@ -877,7 +1315,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
               pos.y >= el.y &&
               pos.y <= el.y + el.height
             ) {
-              onSelectId(el.id);
+              onSelectImageId(el.id);
               e.currentTarget.setPointerCapture(e.pointerId);
               itemDragRef.current = {
                 id: el.id,
@@ -905,7 +1343,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
               pos.y >= el.y - 6 &&
               pos.y <= el.y + h + 6
             ) {
-              onSelectId(el.id);
+              onSelectImageId(null);
               e.currentTarget.setPointerCapture(e.pointerId);
               itemDragRef.current = {
                 id: el.id,
@@ -925,11 +1363,13 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             }
           }
         }
-        onSelectId(null);
+        onSelectImageId(null);
         return;
       }
 
-      onSelectId(null);
+      if (selectedImageId) {
+        onSelectImageId(null);
+      }
 
       if (activeToolForDown === 'text') {
         setTextDraft({ x: pos.x, y: pos.y, value: '' });
@@ -951,12 +1391,12 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         };
         activeLaserRef.current = stroke;
         laserTrailsRef.current.push(stroke);
-        startLaserLoop();
+        startLiveAnimationLoop();
         return;
       }
 
       if (effectiveTool === 'eraser') {
-        if (settings.eraserMode === 'stroke') {
+        if (settings.eraserMode === 'stroke' && !isBarrelEraser) {
           isStrokeErasingRef.current = true;
           erasedAnyInDragRef.current = false;
           elementsSnapshotRef.current = elements;
@@ -972,7 +1412,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
           redrawLiveLayer();
           return;
         } else {
-          // Area eraser stroke on ink layer
+          // Area eraser using destination-out strictly on the ink layer (also used by S-Pen side-button for smooth path erasing!)
           activeStrokeRef.current = {
             id: `erase-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             kind: 'stroke',
@@ -1108,6 +1548,42 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       const pos = screenToWorld(screenPos.x, screenPos.y);
       cursorPosRef.current = pos;
 
+      // Handle smooth 120fps Floating Freeform Polygon Cutout dragging
+      if (floatingDragRef.current && floatingDragRef.current.pointerId === e.pointerId) {
+        const drag = floatingDragRef.current;
+        const sel = floatingSelectionRef.current;
+        if (!sel) return;
+
+        const dx = pos.x - drag.startWorldX;
+        const dy = pos.y - drag.startWorldY;
+        if (Math.hypot(dx, dy) > 1.5 / viewRef.current.scale) {
+          drag.moved = true;
+          sel.hasMoved = true;
+
+          if (!sel.detachedFromSource && sel.sourcePolygon) {
+            sel.detachedFromSource = true;
+            const masked: CanvasElement[] = [
+              ...sel.baselineElements,
+              {
+                id: `mask-live-${sel.id}`,
+                kind: 'polygon-mask',
+                points: sel.sourcePolygon,
+              },
+            ];
+            workingElementsRef.current = masked;
+            redrawInkLayer(masked);
+          }
+        }
+
+        if (drag.moved) {
+          sel.x = drag.origX + dx;
+          sel.y = drag.origY + dy;
+          sel.polygon = drag.origPolygon.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+          redrawLiveLayer();
+        }
+        return;
+      }
+
       // Handle image/text drag or 4-corner aspect-preserving resize
       if (itemDragRef.current && itemDragRef.current.pointerId === e.pointerId) {
         const drag = itemDragRef.current;
@@ -1157,10 +1633,10 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       }
 
       const isStylus = isStylusPointerType(e.pointerType);
-      const barrelHeld = isSPenEraserEvent(e, false);
+      const barrelHeld = isStylusEraserActive(e.nativeEvent);
 
       if (activePointerIdRef.current !== e.pointerId) {
-        // S-Pen hover side-button detection (switch immediately on press & restore on release)
+        // Hovering stylus side-button detection (switch immediately on press & restore on release)
         if (isStylus && activePointerIdRef.current === null) {
           if (barrelHeld) {
             activateSPenEraser();
@@ -1178,7 +1654,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         return;
       }
 
-      // If S-Pen side button is pressed mid-stroke, commit current stroke and switch smoothly to Eraser
+      // If S-Pen side button is pressed mid-stroke, commit/cancel active action & switch immediately to ink-layer Eraser
       if (
         isStylus &&
         barrelHeld &&
@@ -1196,37 +1672,24 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         if (activeLaserRef.current) {
           activeLaserRef.current = null;
         }
-        activateSPenEraser();
-        if (settings.eraserMode === 'stroke') {
-          isStrokeErasingRef.current = true;
-          erasedAnyInDragRef.current = false;
-          elementsSnapshotRef.current = workingElementsRef.current;
-          const eraseRadius = Math.max(6, settings.eraserSize / 2);
-          const remaining = workingElementsRef.current.filter(
-            (el) => !hitTestErasableElement(el, pos.x, pos.y, eraseRadius)
-          );
-          if (remaining.length !== workingElementsRef.current.length) {
-            erasedAnyInDragRef.current = true;
-            workingElementsRef.current = remaining;
-            redrawInkLayer(remaining);
-          }
-          redrawLiveLayer();
-          return;
-        } else {
-          activeStrokeRef.current = {
-            id: `erase-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            kind: 'stroke',
-            tool: 'area-eraser',
-            color: '#000000',
-            size: settings.eraserSize,
-            points: [{ x: pos.x, y: pos.y }],
-          };
-          redrawLiveLayer();
-          return;
+        if (activeLassoRef.current) {
+          activeLassoRef.current = null;
         }
+        activateSPenEraser();
+        // Smooth destination-out erase strictly on the ink layer
+        activeStrokeRef.current = {
+          id: `erase-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'stroke',
+          tool: 'area-eraser',
+          color: '#000000',
+          size: settings.eraserSize,
+          points: [{ x: pos.x, y: pos.y }],
+        };
+        redrawLiveLayer();
+        return;
       }
 
-      // If S-Pen side button is released mid-drag while erasing, commit erase & restore saved tool immediately
+      // If S-Pen side button is released mid-stroke while erasing, commit erase to Undo & restore saved tool immediately
       if (
         isStylus &&
         !barrelHeld &&
@@ -1253,6 +1716,18 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         activePointerTypeRef.current = '';
         restoreToolAfterSPenEraser();
         redrawLiveLayer();
+        return;
+      }
+
+      // Active Freeform Lasso loop drawing
+      if (activeLassoRef.current) {
+        const pts = activeLassoRef.current;
+        const prev = pts[pts.length - 1];
+        const minStepSq = 12 / (viewRef.current.scale * viewRef.current.scale);
+        if ((pos.x - prev.x) ** 2 + (pos.y - prev.y) ** 2 >= minStepSq) {
+          pts.push({ x: pos.x, y: pos.y });
+          redrawLiveLayer();
+        }
         return;
       }
 
@@ -1334,7 +1809,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       }
     };
 
-    const finishPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const finishPointer = async (e: React.PointerEvent<HTMLDivElement>) => {
       // Clean up touch pointer tracking & 2-finger gestures
       if (e.pointerType === 'touch') {
         touchPointersRef.current.delete(e.pointerId);
@@ -1368,6 +1843,16 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         return;
       }
 
+      // End Floating Freeform Polygon Lasso Drag (commit updated position to React state for Action Bar)
+      if (floatingDragRef.current && floatingDragRef.current.pointerId === e.pointerId) {
+        floatingDragRef.current = null;
+        setIsDraggingSelection(false);
+        if (floatingSelectionRef.current) {
+          setFloatingSelection({ ...floatingSelectionRef.current });
+        }
+        return;
+      }
+
       if (itemDragRef.current && itemDragRef.current.pointerId === e.pointerId) {
         const drag = itemDragRef.current;
         itemDragRef.current = null;
@@ -1383,7 +1868,6 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
       const maybeRestoreSPenTool = () => {
         if (!sPenBarrelActiveRef.current) return;
-        // Restore saved tool immediately when the S-Pen erase stroke ends (pointerup / pointercancel)
         restoreToolAfterSPenEraser();
       };
 
@@ -1393,6 +1877,52 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       }
       activePointerIdRef.current = null;
       activePointerTypeRef.current = '';
+
+      // Auto-close Freeform Lasso Polygon & capture exact pixel-clipped cutout from the ink layer
+      if (activeLassoRef.current) {
+        const poly = activeLassoRef.current;
+        activeLassoRef.current = null;
+        redrawLiveLayer();
+
+        if (poly.length >= 3) {
+          const b = getPolygonBounds(poly);
+          const span = b ? Math.max(b.maxX - b.minX, b.maxY - b.minY) : 0;
+          if (span >= 10 / viewRef.current.scale) {
+            const baseline = workingElementsRef.current;
+            const captured = await capturePolygonCutoutFromInkLayer(
+              poly,
+              baseline,
+              imageCacheRef.current
+            );
+            if (captured) {
+              try {
+                const img = await loadImageAsync(captured.src);
+                imageCacheRef.current.set(captured.src, img);
+              } catch {
+                // ignore
+              }
+              const nextSel: FloatingLassoSelection = {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                sourcePolygon: poly,
+                polygon: poly,
+                x: captured.x,
+                y: captured.y,
+                width: captured.width,
+                height: captured.height,
+                src: captured.src,
+                hasMoved: false,
+                detachedFromSource: false,
+                baselineElements: baseline,
+              };
+              floatingSelectionRef.current = nextSel;
+              setFloatingSelection(nextSel);
+              startLiveAnimationLoop();
+            }
+          }
+        }
+        maybeRestoreSPenTool();
+        return;
+      }
 
       if (activeLaserRef.current) {
         activeLaserRef.current = null;
@@ -1448,7 +1978,80 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       }
     };
 
-    // Start resize on any of the 4 corners of the selected image
+    // Floating 5-Button Selection Action Bar Handlers (Cut, Copy, Paste, Delete)
+    const handleCutLasso = () => {
+      const sel = floatingSelectionRef.current;
+      if (!sel) return;
+      onSetLassoClipboard({
+        width: sel.width,
+        height: sel.height,
+        relativePolygon: sel.polygon.map((p) => ({ x: p.x - sel.x, y: p.y - sel.y })),
+        src: sel.src,
+        sourceX: sel.x,
+        sourceY: sel.y,
+      });
+      floatingSelectionRef.current = null;
+      setFloatingSelection(null);
+
+      if (sel.sourcePolygon) {
+        const nextElements: CanvasElement[] = [
+          ...sel.baselineElements,
+          {
+            id: `mask-${sel.id}`,
+            kind: 'polygon-mask',
+            points: sel.sourcePolygon,
+          },
+        ];
+        workingElementsRef.current = nextElements;
+        onReplaceElements(nextElements, true, sel.baselineElements);
+      } else {
+        workingElementsRef.current = sel.baselineElements;
+        redrawInkLayer(sel.baselineElements);
+      }
+      redrawLiveLayer();
+      onToast?.('Cut freeform selection');
+    };
+
+    const handleCopyLasso = () => {
+      const sel = floatingSelectionRef.current;
+      if (!sel) return;
+      onSetLassoClipboard({
+        width: sel.width,
+        height: sel.height,
+        relativePolygon: sel.polygon.map((p) => ({ x: p.x - sel.x, y: p.y - sel.y })),
+        src: sel.src,
+        sourceX: sel.x,
+        sourceY: sel.y,
+      });
+      onToast?.('Copied freeform selection');
+    };
+
+    const handleDeleteLasso = () => {
+      const sel = floatingSelectionRef.current;
+      if (!sel) return;
+      floatingSelectionRef.current = null;
+      setFloatingSelection(null);
+
+      if (sel.sourcePolygon) {
+        const nextElements: CanvasElement[] = [
+          ...sel.baselineElements,
+          {
+            id: `mask-${sel.id}`,
+            kind: 'polygon-mask',
+            points: sel.sourcePolygon,
+          },
+        ];
+        workingElementsRef.current = nextElements;
+        onReplaceElements(nextElements, true, sel.baselineElements);
+      } else {
+        workingElementsRef.current = sel.baselineElements;
+        redrawInkLayer(sel.baselineElements);
+      }
+      redrawLiveLayer();
+      onToast?.('Deleted selection — tap Undo to restore');
+    };
+
+    // Start resize on any of the 4 corners of the selected image (Select mode)
     const startImageResize = (
       e: React.PointerEvent,
       img: ImageItem,
@@ -1506,13 +2109,23 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       }
     };
 
-    const selectedElement = elements.find((el) => el.id === selectedId);
+    const selectedImage =
+      settings.tool === 'select' && selectedImageId
+        ? elements.find((el): el is ImageItem => el.kind === 'image' && el.id === selectedImageId)
+        : undefined;
+
+    const floatingPolyBounds = floatingSelection
+      ? getPolygonBounds(floatingSelection.polygon)
+      : null;
+
     const dark = isDarkBackground(background);
     const zoomPct = Math.round(view.scale * 100);
     const isTransformed =
       Math.abs(view.scale - 1) > 0.005 || Math.abs(view.x) > 1 || Math.abs(view.y) > 1;
 
     const cursorClass = isPanning
+      ? 'cursor-grabbing'
+      : isDraggingSelection
       ? 'cursor-grabbing'
       : spacePressed
       ? 'cursor-grab'
@@ -1541,32 +2154,123 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         style={{ touchAction: 'none' }}
         className={`relative h-full w-full overflow-hidden select-none ${cursorClass}`}
       >
-        {/* Layer 1: Background & Full-Resolution Placed Images */}
+        {/* Layer 1: Background & Full-Resolution Placed Base Images */}
         <canvas
           ref={bgCanvasRef}
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
 
-        {/* Layer 2: Committed Vector Ink, Shapes & Text */}
+        {/* Layer 2: Committed Ink, Shapes, Text, Clipped Cutouts & Polygon Masks */}
         <canvas
           ref={inkCanvasRef}
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
 
-        {/* Layer 3: Active Stroke, Shape Preview, Fading Laser Trails, Eraser Cursor */}
+        {/* Layer 3: Active Stroke, Shape Preview, Freeform Polygon Selection, Laser Trails, Eraser Ring */}
         <canvas
           ref={liveCanvasRef}
           className="pointer-events-none absolute inset-0 h-full w-full"
         />
 
-        {/* Selected Image Manipulation Overlay (4-corner resize + 2-finger pinch) */}
-        {selectedElement && selectedElement.kind === 'image' && (
+        {/* Compact Floating 5-Button Action Bar near the Freeform Polygon Selection (NO rectangular selection box!) */}
+        {floatingSelection && floatingPolyBounds && !isDraggingSelection && (() => {
+          const boxLeft = floatingPolyBounds.minX * view.scale + view.x;
+          const boxTop = floatingPolyBounds.minY * view.scale + view.y;
+          const boxWidth = Math.max(
+            24,
+            (floatingPolyBounds.maxX - floatingPolyBounds.minX) * view.scale
+          );
+          const boxHeight = Math.max(
+            24,
+            (floatingPolyBounds.maxY - floatingPolyBounds.minY) * view.scale
+          );
+          const barEstimatedW = Math.min(365, Math.max(220, size.width - 24));
+          const maxBarLeft = Math.max(12, size.width - barEstimatedW - 12);
+          const clampedBarLeft = Math.max(
+            12,
+            Math.min(maxBarLeft, boxLeft + boxWidth / 2 - barEstimatedW / 2)
+          );
+          const showBarBelow = boxTop < 68;
+          const maxBarTop = Math.max(10, size.height - bottomInset - 54);
+          const rawBarTop = showBarBelow ? boxTop + boxHeight + 12 : boxTop - 54;
+          const barTop = Math.max(10, Math.min(maxBarTop, rawBarTop));
+
+          return (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{
+                left: clampedBarLeft,
+                top: barTop,
+                zIndex: 9985,
+              }}
+              className="no-scrollbar absolute z-[9985] flex max-w-[calc(100%-24px)] items-center gap-1 overflow-x-auto rounded-2xl border border-white/15 bg-[#0B132B]/96 p-1.5 text-white shadow-2xl backdrop-blur-xl"
+            >
+              <button
+                type="button"
+                onPointerDown={(e) => startFloatingLassoDrag(e, true)}
+                title="Drag to move freeform selection (or drag directly inside the dashed loop)"
+                className="flex h-9 shrink-0 cursor-grab items-center gap-1.5 rounded-xl bg-sky-500/20 px-2.5 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-500/30 active:cursor-grabbing whitespace-nowrap"
+              >
+                <Move className="h-3.5 w-3.5 shrink-0" />
+                <span>Move</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCutLasso}
+                title="Cut freeform region to board clipboard"
+                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-white/10 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/20 active:scale-95 whitespace-nowrap"
+              >
+                <Scissors className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span>Cut</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyLasso}
+                title="Copy freeform region to board clipboard"
+                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-white/10 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/20 active:scale-95 whitespace-nowrap"
+              >
+                <Copy className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                <span>Copy</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!lassoClipboard}
+                onClick={() => {
+                  if (lassoClipboard) {
+                    pasteLassoClipboard(lassoClipboard);
+                  }
+                }}
+                title="Paste copied or cut freeform region"
+                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-white/10 px-2.5 text-xs font-semibold text-emerald-300 transition-colors hover:bg-white/20 active:scale-95 disabled:opacity-35 whitespace-nowrap"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5 shrink-0" />
+                <span>Paste</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDeleteLasso}
+                title="Delete selected freeform region (Undo restores)"
+                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-rose-500/20 px-2.5 text-xs font-semibold text-rose-200 transition-colors hover:bg-rose-500/35 hover:text-white active:scale-95 whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span>Delete</span>
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* Selected Image Manipulation Overlay (4-corner resize + Rotate 90° in Select mode) */}
+        {selectedImage && (
           <div
             style={{
-              left: selectedElement.x * view.scale + view.x,
-              top: selectedElement.y * view.scale + view.y,
-              width: selectedElement.width * view.scale,
-              height: selectedElement.height * view.scale,
+              left: selectedImage.x * view.scale + view.x,
+              top: selectedImage.y * view.scale + view.y,
+              width: selectedImage.width * view.scale,
+              height: selectedImage.height * view.scale,
             }}
             className="pointer-events-none absolute z-10 rounded-sm ring-2 ring-sky-500"
           >
@@ -1574,15 +2278,15 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             <div className="pointer-events-auto absolute -top-10 left-0 flex items-center gap-1 rounded-lg bg-slate-900/90 px-2 py-1 text-xs font-medium text-white shadow-lg backdrop-blur whitespace-nowrap">
               <Move className="h-3.5 w-3.5 shrink-0 text-sky-400" />
               <span className="max-w-[120px] truncate">
-                {selectedElement.label || 'Image'}
+                {selectedImage.label || 'Image'}
               </span>
               <button
                 type="button"
-                disabled={rotatingImageId === selectedElement.id}
+                disabled={rotatingImageId === selectedImage.id}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleRotateImage(selectedElement);
+                  handleRotateImage(selectedImage);
                 }}
                 className="ml-1 inline-flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-white/10 hover:text-white disabled:opacity-50"
                 title="Rotate image 90° clockwise"
@@ -1596,8 +2300,8 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onDeleteElement(selectedElement.id);
-                  onSelectId(null);
+                  onDeleteElement(selectedImage.id);
+                  onSelectImageId(null);
                 }}
                 className="rounded p-1 text-rose-400 hover:bg-white/10 hover:text-rose-300"
                 title="Delete image"
@@ -1610,7 +2314,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             {/* 4 Aspect-Preserving Corner Resize Handles */}
             <button
               type="button"
-              onPointerDown={(e) => startImageResize(e, selectedElement, 'nw')}
+              onPointerDown={(e) => startImageResize(e, selectedImage, 'nw')}
               title="Drag to resize"
               aria-label="Resize image top-left"
               className="pointer-events-auto absolute -left-3 -top-3 flex h-6 w-6 cursor-nwse-resize items-center justify-center rounded-full border-2 border-white bg-sky-600 shadow-md hover:bg-sky-500"
@@ -1619,7 +2323,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             </button>
             <button
               type="button"
-              onPointerDown={(e) => startImageResize(e, selectedElement, 'ne')}
+              onPointerDown={(e) => startImageResize(e, selectedImage, 'ne')}
               title="Drag to resize"
               aria-label="Resize image top-right"
               className="pointer-events-auto absolute -right-3 -top-3 flex h-6 w-6 cursor-nesw-resize items-center justify-center rounded-full border-2 border-white bg-sky-600 shadow-md hover:bg-sky-500"
@@ -1628,7 +2332,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             </button>
             <button
               type="button"
-              onPointerDown={(e) => startImageResize(e, selectedElement, 'sw')}
+              onPointerDown={(e) => startImageResize(e, selectedImage, 'sw')}
               title="Drag to resize"
               aria-label="Resize image bottom-left"
               className="pointer-events-auto absolute -bottom-3 -left-3 flex h-6 w-6 cursor-nesw-resize items-center justify-center rounded-full border-2 border-white bg-sky-600 shadow-md hover:bg-sky-500"
@@ -1637,7 +2341,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             </button>
             <button
               type="button"
-              onPointerDown={(e) => startImageResize(e, selectedElement, 'se')}
+              onPointerDown={(e) => startImageResize(e, selectedImage, 'se')}
               title="Drag to resize"
               aria-label="Resize image bottom-right"
               className="pointer-events-auto absolute -bottom-3 -right-3 flex h-6 w-6 cursor-nwse-resize items-center justify-center rounded-full border-2 border-white bg-sky-600 shadow-md hover:bg-sky-500"
@@ -1647,33 +2351,22 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
           </div>
         )}
 
-        {selectedElement && selectedElement.kind === 'text' && (
-          <div
-            style={{
-              left: (selectedElement.x - 6) * view.scale + view.x,
-              top: (selectedElement.y - 6) * view.scale + view.y,
+        {/* Quick Floating Paste Selection Pill (reachable whenever lasso clipboard is non-empty) */}
+        {lassoClipboard && !floatingSelection && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              pasteLassoClipboard(lassoClipboard);
             }}
-            className="pointer-events-none absolute z-10"
+            style={{ bottom: bottomInset }}
+            title="Paste copied or cut freeform selection onto this page"
+            className="absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-emerald-400/40 bg-[#0B132B]/92 px-3.5 py-2 text-xs font-bold text-emerald-300 shadow-xl backdrop-blur-md transition-all hover:bg-[#0B132B] hover:text-white active:scale-95 whitespace-nowrap"
           >
-            <div className="pointer-events-auto absolute -top-9 left-0 flex items-center gap-1 rounded-lg bg-slate-900/90 px-2 py-1 text-xs font-medium text-white shadow-lg">
-              <Move className="h-3.5 w-3.5 text-sky-400" />
-              <span>Drag text</span>
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteElement(selectedElement.id);
-                  onSelectId(null);
-                }}
-                className="ml-1 rounded p-1 text-rose-400 hover:bg-white/10"
-                title="Delete text"
-                aria-label="Delete text"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
+            <ClipboardPaste className="h-3.5 w-3.5 shrink-0" />
+            <span>Paste Selection</span>
+          </button>
         )}
 
         {/* Inline Text Input Box (positioned accurately at current zoom/pan) */}
@@ -1738,7 +2431,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
           {zoomPct}%
         </button>
 
-        {/* Subtle Non-Intrusive S-Pen Barrel Eraser Indicator */}
+        {/* Tiny Non-Intrusive S-Pen Eraser Badge */}
         {sPenEraserActive && (
           <div
             role="status"
