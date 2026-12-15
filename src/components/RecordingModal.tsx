@@ -312,7 +312,10 @@ export const RecordingModal: React.FC<RecordingModalProps> = ({
       style={{ zIndex: 10000 }}
       className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-sm sm:p-5"
     >
-      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-slate-900 text-white shadow-2xl">
+      <div
+        style={{ maxHeight: 'calc(var(--app-height, 100vh) * 0.92)' }}
+        className="flex w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-slate-900 text-white shadow-2xl"
+      >
         {/* Sticky Studio Header */}
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-3">

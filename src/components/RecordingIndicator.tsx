@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
-import { ChevronDown, Mic, MicOff, Pause, Play, Square } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Mic, MicOff, Pause, Play, Square } from 'lucide-react';
 import { VOICE_FILTERS, type VideoAspectRatio, type VoiceFilterId } from '../types/board';
 
-interface RecordingIndicatorProps {
+export interface RecordingIndicatorProps {
   isRecording: boolean;
   isPaused: boolean;
   elapsedSeconds: number;
@@ -40,132 +40,152 @@ export const RecordingIndicator: React.FC<RecordingIndicatorProps> = ({
   onTogglePause,
   onStop,
 }) => {
-  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isRecording) {
+      setPopoverOpen(false);
+    }
+  }, [isRecording]);
+
+  useEffect(() => {
+    if (!popoverOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setPopoverOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [popoverOpen]);
 
   if (!isRecording) return null;
 
-  const activeFilterLabel =
-    VOICE_FILTERS.find((f) => f.id === voiceFilter)?.label || 'Original';
-
   return (
     <div
+      ref={containerRef}
       onPointerDown={(e) => e.stopPropagation()}
-      style={{ zIndex: 9995 }}
-      className="fixed right-3 top-12 z-[9995] flex flex-col items-end gap-1.5 select-none"
+      className="relative shrink-0 select-none"
     >
-      {/* Main REC Timer & Controls Bar */}
-      <div className="flex items-center gap-2 rounded-full border border-white/15 bg-slate-900/92 px-3 py-1.5 text-white shadow-xl backdrop-blur-md">
-        <span
-          className={`h-2.5 w-2.5 rounded-full ${
-            isPaused ? 'bg-amber-400' : 'animate-pulse bg-rose-500'
-          }`}
-        />
-        <span className="font-mono-tabular text-xs font-semibold tracking-tight">
-          {isPaused ? 'PAUSED' : 'REC'} {formatTimer(elapsedSeconds)}
-        </span>
-        <span className="font-mono-tabular text-[10px] font-medium text-slate-400">
-          {aspectRatio}
-        </span>
-
-        <div className="mx-0.5 h-4 w-px bg-white/15" />
-
-        <button
-          type="button"
-          onClick={onTogglePause}
-          title={isPaused ? 'Resume recording' : 'Pause recording'}
-          aria-label={isPaused ? 'Resume recording' : 'Pause recording'}
-          className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+      {/* Compact Popover Anchored Directly Above the Red Pill */}
+      {popoverOpen && (
+        <div
+          style={{ zIndex: 9996 }}
+          className="absolute bottom-full right-0 z-[9996] mb-2.5 w-60 rounded-2xl border border-white/15 bg-[#0B132B]/96 p-2.5 text-white shadow-2xl backdrop-blur-xl"
         >
-          {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-        </button>
+          <div className="mb-2 flex items-center justify-between px-1 text-[11px] text-slate-300">
+            <span className="font-mono-tabular font-semibold text-white">
+              {isPaused ? 'PAUSED' : 'REC'} · {formatTimer(elapsedSeconds)}
+            </span>
+            <span className="font-mono-tabular rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300">
+              {aspectRatio}
+            </span>
+          </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setFilterMenuOpen(false);
-            onStop();
-          }}
-          title="Stop and save recording"
-          aria-label="Stop recording"
-          className="flex h-8 items-center gap-1 rounded-full bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500"
-        >
-          <Square className="h-3 w-3 fill-current" />
-          <span>Stop</span>
-        </button>
-      </div>
-
-      {/* Tiny Floating In-Session Mic & Filter Pill */}
-      {recordAudio && (
-        <div className="relative flex flex-col items-end">
-          <div className="flex items-center overflow-hidden rounded-full border border-white/15 bg-slate-900/90 text-white shadow-lg backdrop-blur-md">
-            {/* One-tap Mute / Unmute */}
+          <div className="flex flex-col gap-1.5">
+            {/* Pause / Resume */}
             <button
               type="button"
-              onClick={onToggleMute}
-              title={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
-              aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
-              className={`flex h-8 items-center gap-1.5 px-2.5 text-[11px] font-semibold transition-colors ${
-                isMicMuted
-                  ? 'bg-rose-600/90 text-white hover:bg-rose-500'
-                  : 'text-emerald-300 hover:bg-white/10'
-              }`}
+              onClick={onTogglePause}
+              className="flex h-10 w-full items-center justify-between rounded-xl bg-white/10 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/15 active:scale-[0.98]"
             >
-              {isMicMuted ? (
-                <MicOff className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <Mic className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="whitespace-nowrap">
-                {isMicMuted ? 'Muted' : micLabel}
+              <span className="flex items-center gap-2">
+                {isPaused ? (
+                  <Play className="h-4 w-4 text-emerald-400" />
+                ) : (
+                  <Pause className="h-4 w-4 text-amber-300" />
+                )}
+                <span>{isPaused ? 'Resume Recording' : 'Pause Recording'}</span>
               </span>
             </button>
 
-            <div className="h-4 w-px bg-white/15" />
+            {/* Mic Mute / Unmute + Quick Voice Filter */}
+            {recordAudio && (
+              <>
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className={`flex h-10 w-full items-center justify-between rounded-xl px-3 text-xs font-semibold transition-colors active:scale-[0.98] ${
+                    isMicMuted
+                      ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/40 hover:bg-amber-500/35'
+                      : 'bg-white/10 text-emerald-300 hover:bg-white/15'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    {isMicMuted ? (
+                      <MicOff className="h-4 w-4 shrink-0" />
+                    ) : (
+                      <Mic className="h-4 w-4 shrink-0" />
+                    )}
+                    <span>{isMicMuted ? 'Mic Muted (Tap to Unmute)' : `Mic Mute (${micLabel})`}</span>
+                  </span>
+                </button>
 
-            {/* One-tap Voice Filter Switcher */}
+                <div className="rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5">
+                  <label
+                    htmlFor="sanvi-live-voice-filter"
+                    className="mb-1 block text-[10px] font-medium text-slate-400"
+                  >
+                    Voice Filter
+                  </label>
+                  <select
+                    id="sanvi-live-voice-filter"
+                    value={voiceFilter}
+                    onChange={(e) => onChangeVoiceFilter(e.target.value as VoiceFilterId)}
+                    className="h-8 w-full rounded-lg border border-white/10 bg-slate-900 px-2 text-xs font-semibold text-sky-200 outline-none focus:border-sky-400"
+                  >
+                    {VOICE_FILTERS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+
+            {/* Stop & Save */}
             <button
               type="button"
-              onClick={() => setFilterMenuOpen((prev) => !prev)}
-              title="Switch real-time voice filter"
-              aria-expanded={filterMenuOpen}
-              className="flex h-8 items-center gap-1 px-2.5 text-[11px] font-semibold text-sky-300 transition-colors hover:bg-white/10 hover:text-sky-200 whitespace-nowrap"
+              onClick={() => {
+                setPopoverOpen(false);
+                onStop();
+              }}
+              className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-3 text-xs font-bold text-white shadow-md transition-colors hover:bg-rose-500 active:scale-[0.98]"
             >
-              <span>{activeFilterLabel}</span>
-              <ChevronDown
-                className={`h-3 w-3 transition-transform ${
-                  filterMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
+              <Square className="h-3.5 w-3.5 fill-current" />
+              <span>Stop &amp; Save</span>
             </button>
           </div>
-
-          {/* Quick Live Voice Filter Switcher Popover */}
-          {filterMenuOpen && (
-            <div className="mt-1.5 grid w-64 grid-cols-2 gap-1.5 rounded-xl border border-white/15 bg-slate-900/95 p-2 shadow-2xl backdrop-blur-xl">
-              {VOICE_FILTERS.map((preset) => {
-                const isSelected = voiceFilter === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      onChangeVoiceFilter(preset.id);
-                      setFilterMenuOpen(false);
-                    }}
-                    className={`rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold transition-colors ${
-                      isSelected
-                        ? 'border-sky-400 bg-sky-500/20 text-white'
-                        : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    <div className="truncate">{preset.label}</div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
         </div>
       )}
+
+      {/* Sleek Compact Red Recording Pill */}
+      <button
+        type="button"
+        onClick={() => setPopoverOpen((prev) => !prev)}
+        aria-expanded={popoverOpen}
+        aria-label="Recording controls"
+        title="Tap for Pause, Mic Mute, and Stop & Save"
+        className={`flex h-10 items-center gap-1.5 rounded-full px-3 text-xs font-bold text-white shadow-lg transition-all active:scale-95 whitespace-nowrap ${
+          isPaused
+            ? 'bg-amber-600 ring-2 ring-amber-300/60 hover:bg-amber-500'
+            : 'bg-rose-600 ring-2 ring-rose-300/60 hover:bg-rose-500'
+        }`}
+      >
+        <span
+          className={`h-2 w-2 shrink-0 rounded-full ${
+            isPaused ? 'bg-white' : 'animate-pulse bg-white'
+          }`}
+        />
+        <span className="font-mono-tabular tracking-tight">
+          {isPaused ? 'PAUSED' : 'REC'} {formatTimer(elapsedSeconds)}
+        </span>
+        {recordAudio && isMicMuted && (
+          <MicOff className="ml-0.5 h-3.5 w-3.5 shrink-0 text-amber-200" />
+        )}
+      </button>
     </div>
   );
 };

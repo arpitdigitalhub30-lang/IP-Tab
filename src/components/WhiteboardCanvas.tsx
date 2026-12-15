@@ -74,6 +74,7 @@ interface WhiteboardCanvasProps {
   onSelectId: (id: string | null) => void;
   onToolChange?: (tool: ToolType) => void;
   onZoomChange?: (zoomPct: number) => void;
+  bottomInset?: number;
 }
 
 function isStylusPointerType(pointerType: string): boolean {
@@ -125,6 +126,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       onSelectId,
       onToolChange,
       onZoomChange,
+      bottomInset = 68,
     },
     ref
   ) {
@@ -1224,6 +1226,36 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
         }
       }
 
+      // If S-Pen side button is released mid-drag while erasing, commit erase & restore saved tool immediately
+      if (
+        isStylus &&
+        !barrelHeld &&
+        sPenBarrelActiveRef.current &&
+        (isStrokeErasingRef.current || activeStrokeRef.current?.tool === 'area-eraser')
+      ) {
+        if (isStrokeErasingRef.current) {
+          isStrokeErasingRef.current = false;
+          if (erasedAnyInDragRef.current) {
+            onReplaceElements(
+              workingElementsRef.current,
+              true,
+              elementsSnapshotRef.current
+            );
+            erasedAnyInDragRef.current = false;
+          }
+        }
+        if (activeStrokeRef.current?.tool === 'area-eraser') {
+          const committedErase = activeStrokeRef.current;
+          activeStrokeRef.current = null;
+          onAddElement(committedErase);
+        }
+        activePointerIdRef.current = null;
+        activePointerTypeRef.current = '';
+        restoreToolAfterSPenEraser();
+        redrawLiveLayer();
+        return;
+      }
+
       // Laser pointer
       if (activeLaserRef.current) {
         const now = performance.now();
@@ -1351,15 +1383,8 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
 
       const maybeRestoreSPenTool = () => {
         if (!sPenBarrelActiveRef.current) return;
-        if (!isStylusPointerType(e.pointerType)) return;
-        // Restore immediately when barrel button bits are no longer pressed (or on pointercancel / eraser lift)
-        const barrelStillPressed =
-          e.type !== 'pointercancel' &&
-          e.pointerType === 'pen' &&
-          hasSPenBarrelButtonBits(e);
-        if (!barrelStillPressed) {
-          restoreToolAfterSPenEraser();
-        }
+        // Restore saved tool immediately when the S-Pen erase stroke ends (pointerup / pointercancel)
+        restoreToolAfterSPenEraser();
       };
 
       if (activePointerIdRef.current !== e.pointerId) {
@@ -1691,7 +1716,7 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
           </div>
         )}
 
-        {/* Tiny 1-Tap Zoom Percentage Indicator in Corner (resets to 100%) */}
+        {/* Tiny 1-Tap Zoom Percentage Indicator in Corner (sits cleanly above Bottom Taskbar) */}
         <button
           type="button"
           onPointerDown={(e) => e.stopPropagation()}
@@ -1699,9 +1724,10 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
             e.stopPropagation();
             resetViewport();
           }}
+          style={{ bottom: bottomInset }}
           title="Tap to reset board zoom & position to 100% (2-finger pinch or Ctrl+Wheel to zoom, Space+Drag to pan)"
           aria-label={`Canvas zoom ${zoomPct}%. Tap to reset to 100%`}
-          className={`font-mono-tabular absolute bottom-3 left-3 z-20 rounded-lg px-2 py-1 text-[11px] font-semibold backdrop-blur transition-colors ${
+          className={`font-mono-tabular absolute left-3 z-20 rounded-lg px-2 py-1 text-[11px] font-semibold backdrop-blur transition-all ${
             isTransformed
               ? 'bg-sky-600/90 text-white shadow-md hover:bg-sky-500'
               : dark

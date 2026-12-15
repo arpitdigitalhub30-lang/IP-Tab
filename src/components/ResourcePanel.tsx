@@ -809,17 +809,7 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
   const handleAnnotateUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const maybeRestore = () => {
       if (!sPenBarrelActiveRef.current) return;
-      if (!isViewerStylus(e.pointerType)) return;
-      const barrelStillHeld =
-        e.type !== 'pointercancel' &&
-        e.pointerType === 'pen' &&
-        (e.buttons === 32 ||
-          e.buttons === 2 ||
-          (e.buttons & 32) !== 0 ||
-          (e.buttons & 2) !== 0);
-      if (!barrelStillHeld) {
-        restoreViewerModeAfterSPenEraser();
-      }
+      restoreViewerModeAfterSPenEraser();
     };
 
     if (drawingPointerIdRef.current !== e.pointerId || !activeStrokeRef.current) {
@@ -1713,7 +1703,8 @@ export const ResourcePanel: React.FC<ResourcePanelProps> = ({
                         needsAutoCenterRef.current = true;
                       }}
                       onTimeUpdate={(e) => setVideoTime(e.currentTarget.currentTime)}
-                      className="block max-h-[65dvh] w-full bg-black object-contain"
+                      style={{ maxHeight: 'calc(var(--app-height, 100vh) * 0.65)' }}
+                      className="block w-full bg-black object-contain"
                     />
                   </div>
                 )}

@@ -305,7 +305,8 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
       />
 
       <div
-        className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl ${
+        style={{ maxHeight: 'calc(var(--app-height, 100vh) * 0.92)' }}
+        className={`flex w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl ${
           step === 'result' ? 'max-w-5xl' : 'max-w-2xl'
         }`}
       >

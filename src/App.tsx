@@ -10,7 +10,6 @@ import {
   X,
 } from 'lucide-react';
 import { FloatingToolbar } from './components/FloatingToolbar';
-import { RecordingIndicator } from './components/RecordingIndicator';
 import { RecordingModal } from './components/RecordingModal';
 import { ResourcePanel } from './components/ResourcePanel';
 import { StudyImportModal } from './components/StudyImportModal';
@@ -129,6 +128,7 @@ export default function App() {
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
   const [zoomPct, setZoomPct] = useState<number>(100);
+  const [taskbarCollapsed, setTaskbarCollapsed] = useState<boolean>(false);
   const [showWelcomeSplash, setShowWelcomeSplash] = useState<boolean>(true);
   const [isDraggingOver, setIsDraggingOver] = useState<boolean>(false);
   const dragCounterRef = useRef<number>(0);
@@ -199,18 +199,29 @@ export default function App() {
   const recordExtRef = useRef<string>('webm');
   const recordMimeRef = useRef<string>('video/webm');
 
-  // Detect portrait mobile orientation for responsive Top/Bottom vs Left/Right split-screen
+  // Permanent Edge-to-Edge Full-Screen Sync (--app-height / --app-width for Android 11 WA65C & all devices)
   useEffect(() => {
-    const checkLayout = () => {
-      setIsPortraitMobile(
-        window.innerWidth < 768 && window.innerHeight > window.innerWidth
-      );
+    const root = document.documentElement;
+    const syncViewportVars = () => {
+      const w = Math.max(1, Math.round(window.innerWidth));
+      const h = Math.max(1, Math.round(window.innerHeight));
+      root.style.setProperty('--app-width', `${w}px`);
+      root.style.setProperty('--app-height', `${h}px`);
+      setIsPortraitMobile(w < 768 && h > w);
     };
-    window.addEventListener('resize', checkLayout);
-    window.addEventListener('orientationchange', checkLayout);
+
+    syncViewportVars();
+    const ro = new ResizeObserver(syncViewportVars);
+    ro.observe(root);
+    window.addEventListener('resize', syncViewportVars);
+    window.addEventListener('orientationchange', syncViewportVars);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncViewportVars);
     return () => {
-      window.removeEventListener('resize', checkLayout);
-      window.removeEventListener('orientationchange', checkLayout);
+      ro.disconnect();
+      window.removeEventListener('resize', syncViewportVars);
+      window.removeEventListener('orientationchange', syncViewportVars);
+      vv?.removeEventListener('resize', syncViewportVars);
     };
   }, []);
 
@@ -470,45 +481,62 @@ export default function App() {
     });
   }, [mutateActivePage]);
 
+  // One-Click Undo-Safe Clear Board: clears ONLY the whiteboard ink layer (preserves placed photos, PDFs & Split-Screen)
   const handleClearPage = useCallback(() => {
     setSelectedId(null);
+    const hasInkToClear = activePage.elements.some((el) => el.kind !== 'image');
+    if (!hasInkToClear) {
+      showToast('Board is already clear');
+      return;
+    }
     mutateActivePage((page) => {
-      if (page.elements.length === 0) return page;
+      const preservedImages = page.elements.filter((el) => el.kind === 'image');
+      if (preservedImages.length === page.elements.length) {
+        return page;
+      }
       return {
         ...page,
         undoStack: [...page.undoStack.slice(-(MAX_HISTORY_STEPS - 1)), page.elements],
         redoStack: [],
-        elements: [],
+        elements: preservedImages,
       };
     });
-    showToast('Page cleared');
-  }, [mutateActivePage, showToast]);
+    showToast('Board ink cleared — tap Undo to restore');
+  }, [activePage.elements, mutateActivePage, showToast]);
 
   const handleChangeBackground = useCallback(
     (bg: BoardBackground) => {
       const targetDark = isDarkBackground(bg);
       mutateActivePage((page) => ({ ...page, background: bg }));
 
-      // Automatically flip default black/white ink so strokes stay high-contrast
+      // Automatically flip default black/white ink so strokes stay high-contrast and match Bottom Taskbar swatches
       setSettings((prev) => {
+        const isWhiteInk = (c: string) => {
+          const u = c.toUpperCase();
+          return u === '#FFFFFF' || u === '#F8FAFC';
+        };
+        const isBlackInk = (c: string) => {
+          const u = c.toUpperCase();
+          return u === '#0F172A' || u === '#000000';
+        };
         if (targetDark) {
           return {
             ...prev,
-            penColor: prev.penColor === '#0F172A' ? '#F8FAFC' : prev.penColor,
+            penColor: isBlackInk(prev.penColor) ? '#FFFFFF' : prev.penColor,
             pencilColor:
-              prev.pencilColor === '#334155' || prev.pencilColor === '#0F172A'
-                ? '#F8FAFC'
+              prev.pencilColor === '#334155' || isBlackInk(prev.pencilColor)
+                ? '#FFFFFF'
                 : prev.pencilColor,
-            shapeColor: prev.shapeColor === '#0F172A' ? '#F8FAFC' : prev.shapeColor,
-            textColor: prev.textColor === '#0F172A' ? '#F8FAFC' : prev.textColor,
+            shapeColor: isBlackInk(prev.shapeColor) ? '#FFFFFF' : prev.shapeColor,
+            textColor: isBlackInk(prev.textColor) ? '#FFFFFF' : prev.textColor,
           };
         }
         return {
           ...prev,
-          penColor: prev.penColor === '#F8FAFC' ? '#0F172A' : prev.penColor,
-          pencilColor: prev.pencilColor === '#F8FAFC' ? '#334155' : prev.pencilColor,
-          shapeColor: prev.shapeColor === '#F8FAFC' ? '#0F172A' : prev.shapeColor,
-          textColor: prev.textColor === '#F8FAFC' ? '#0F172A' : prev.textColor,
+          penColor: isWhiteInk(prev.penColor) ? '#0F172A' : prev.penColor,
+          pencilColor: isWhiteInk(prev.pencilColor) ? '#334155' : prev.pencilColor,
+          shapeColor: isWhiteInk(prev.shapeColor) ? '#0F172A' : prev.shapeColor,
+          textColor: isWhiteInk(prev.textColor) ? '#0F172A' : prev.textColor,
         };
       });
     },
@@ -1137,6 +1165,8 @@ export default function App() {
   // Start Smart Lecture Recording based on Pre-Recording Studio Setup Modal
   const handleStartRecording = async () => {
     setRecordingError(null);
+    // Immediately close the setup modal so nothing covers the whiteboard while teaching
+    setRecordingModalOpen(false);
     const createdStreams: MediaStream[] = [];
     let createdProcessor: VoiceAudioProcessor | null = null;
 
@@ -1406,6 +1436,7 @@ export default function App() {
       setWebcamStream(null);
       const msg = (err as Error)?.message || 'Permission denied or recording not supported.';
       setRecordingError(msg);
+      setRecordingModalOpen(true);
     }
   };
 
@@ -1444,18 +1475,17 @@ export default function App() {
         }}
       />
 
-      {/* Persistent Compact 40px Clean Top Header Bar (ONLY Icon + "SanviBoard") */}
-      <header
-        style={{ height: 40, backgroundColor: '#0B132B', zIndex: 9990 }}
-        className="relative z-[9990] flex h-10 shrink-0 items-center justify-between border-b border-white/10 px-3.5 text-white shadow-xs"
+      {/* Tiny Non-Intrusive Top-Left Corner Brand Label (keeps entire upper board open for writing) */}
+      <div
+        aria-label="SanviBoard"
+        style={{ zIndex: 9980 }}
+        className="pointer-events-none fixed left-2.5 top-2 z-[9980] flex items-center gap-1.5 rounded-full border border-white/15 bg-[#0B132B]/75 px-2.5 py-1 text-white shadow-sm backdrop-blur-md"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <SanviLogoMark className="h-6 w-6 shrink-0 rounded-md object-cover ring-1 ring-sky-400/35" />
-          <span className="whitespace-nowrap text-sm font-bold tracking-tight text-white">
-            SanviBoard
-          </span>
-        </div>
-      </header>
+        <SanviLogoMark className="h-4 w-4 shrink-0 rounded-xs object-cover" />
+        <span className="whitespace-nowrap text-[11px] font-bold tracking-tight text-white/95">
+          SanviBoard
+        </span>
+      </div>
 
       {/* Edge-to-Edge Main Teaching Workspace (Single Board OR Split-Screen) */}
       <div
@@ -1532,11 +1562,12 @@ export default function App() {
             onSelectId={setSelectedId}
             onToolChange={(tool) => setSettings((prev) => ({ ...prev, tool }))}
             onZoomChange={setZoomPct}
+            bottomInset={taskbarCollapsed ? 12 : 68}
           />
         </div>
       </div>
 
-      {/* Always-Visible Draggable Pen Nib Toggle & Expandable Full Tool Dock */}
+      {/* Reachable Bottom Taskbar + Right-Corner Compact Recording Pill + More Tools Menu */}
       <FloatingToolbar
         settings={settings}
         onChangeSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
@@ -1567,6 +1598,17 @@ export default function App() {
         onExportPDF={handleExportPDF}
         isExporting={isExporting}
         isRecording={isRecording}
+        isPaused={isPaused}
+        elapsedSeconds={elapsedSeconds}
+        recordingAspectRatio={recordingConfig.aspectRatio}
+        recordAudio={recordingConfig.recordAudio}
+        micLabel={recordingConfig.micLabel}
+        voiceFilter={recordingConfig.voiceFilter}
+        isMicMuted={isMicMuted}
+        onToggleRecordingMute={handleToggleRecordingMute}
+        onChangeVoiceFilter={handleChangeLiveVoiceFilter}
+        onTogglePauseRecording={handleTogglePauseRecording}
+        onStopRecording={handleStopRecording}
         onOpenRecordingModal={() => {
           if (isRecording) {
             handleStopRecording();
@@ -1595,6 +1637,7 @@ export default function App() {
             showToast('SanviBoard installed!');
           }
         }}
+        onCollapsedChange={setTaskbarCollapsed}
       />
 
       {/* Full-App Drag-and-Drop Dashed Visual Overlay */}
@@ -1602,7 +1645,7 @@ export default function App() {
         <div
           aria-hidden="true"
           style={{ zIndex: 10020 }}
-          className="pointer-events-none fixed inset-x-3 bottom-3 top-12 z-[10020] flex items-center justify-center rounded-2xl border-2 border-dashed border-sky-400 bg-[#0B132B]/70 backdrop-blur-xs"
+          className="pointer-events-none fixed inset-3 z-[10020] flex items-center justify-center rounded-2xl border-2 border-dashed border-sky-400 bg-[#0B132B]/70 backdrop-blur-xs"
         >
           <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-sky-400/40 bg-[#0B132B]/95 px-7 py-5 text-center text-white shadow-2xl">
             <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300">
@@ -1622,11 +1665,11 @@ export default function App() {
       {recordingConfig.aspectRatio === '9:16' && (isRecording || liveMode) && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed inset-x-0 bottom-0 top-10 z-30 flex items-stretch justify-center overflow-hidden"
+          className="pointer-events-none fixed inset-0 z-30 flex items-stretch justify-center overflow-hidden"
         >
           <div className="flex-1 bg-slate-950/35" />
           <div
-            style={{ width: 'min(100vw, calc(100vh * 9 / 16))' }}
+            style={{ width: 'min(100vw, calc(var(--app-height, 100vh) * 9 / 16))' }}
             className="relative h-full shrink-0 border-x-2 border-dashed border-sky-400/80"
           >
             <div className="font-mono-tabular absolute left-1/2 top-2 -translate-x-1/2 rounded-md bg-slate-900/75 px-2.5 py-0.5 text-[10px] font-semibold text-sky-200 backdrop-blur-xs whitespace-nowrap">
@@ -1671,25 +1714,9 @@ export default function App() {
         liveMode={liveMode}
       />
 
-      {/* Floating Live Recording Timer + One-Tap Mic & Voice Filter Switcher Pill */}
-      <RecordingIndicator
-        isRecording={isRecording}
-        isPaused={isPaused}
-        elapsedSeconds={elapsedSeconds}
-        aspectRatio={recordingConfig.aspectRatio}
-        recordAudio={recordingConfig.recordAudio}
-        micLabel={recordingConfig.micLabel}
-        voiceFilter={recordingConfig.voiceFilter}
-        isMicMuted={isMicMuted}
-        onToggleMute={handleToggleRecordingMute}
-        onChangeVoiceFilter={handleChangeLiveVoiceFilter}
-        onTogglePause={handleTogglePauseRecording}
-        onStop={handleStopRecording}
-      />
-
       {/* Non-intrusive Offline Mode Indicator (hidden in clean Live Mode) */}
       {!isOnline && !liveMode && (
-        <div className="pointer-events-none fixed left-3 top-12 z-50 flex items-center gap-1.5 rounded-full bg-amber-600/95 px-3 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur">
+        <div className="pointer-events-none fixed right-3 top-2.5 z-50 flex items-center gap-1.5 rounded-full bg-amber-600/95 px-3 py-1.5 text-xs font-semibold text-white shadow-lg backdrop-blur">
           <WifiOff className="h-3.5 w-3.5" />
           <span>Offline Mode</span>
         </div>
@@ -1697,7 +1724,7 @@ export default function App() {
 
       {/* Direct Board Photo Conversion / Loading Indicator */}
       {isLoadingResource && !splitScreen && (
-        <div className="pointer-events-none fixed left-1/2 top-14 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-xl bg-slate-900/92 px-4 py-2.5 text-xs font-semibold text-white shadow-xl backdrop-blur">
+        <div className="pointer-events-none fixed left-1/2 top-3 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-xl bg-slate-900/92 px-4 py-2.5 text-xs font-semibold text-white shadow-xl backdrop-blur">
           <div className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-sky-400" />
           <span>{resourceLoadingMessage}</span>
         </div>
@@ -1707,7 +1734,7 @@ export default function App() {
       {liveBannerVisible && (
         <div
           role="status"
-          className="fixed left-1/2 top-12 z-50 flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-xl border border-emerald-400/30 bg-slate-900/95 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl backdrop-blur"
+          className="fixed left-1/2 top-3 z-50 flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-xl border border-emerald-400/30 bg-slate-900/95 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl backdrop-blur"
         >
           <Radio className="h-4 w-4 shrink-0 text-emerald-400" />
           <span>
@@ -1784,7 +1811,7 @@ export default function App() {
 
       {/* Lightweight Non-Blocking Toast Notification (suppressed in clean Live Mode) */}
       {toast && !liveMode && (
-        <div className="pointer-events-none fixed left-1/2 top-12 z-50 -translate-x-1/2 rounded-xl bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur">
+        <div className="pointer-events-none fixed left-1/2 top-3 z-[9992] -translate-x-1/2 rounded-xl bg-slate-900/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur">
           {toast}
         </div>
       )}

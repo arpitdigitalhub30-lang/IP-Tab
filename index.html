@@ -20,9 +20,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+Devanagari:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   </head>
-  <body style="margin:0;padding:0;width:100%;height:100%;min-height:100vh;min-height:100dvh;overflow:hidden;background-color:#0B132B;" class="overflow-hidden overscroll-none bg-[#0B132B] text-white antialiased selection:bg-sky-500/20">
+  <body style="position:fixed;top:0;right:0;bottom:0;left:0;margin:0;padding:0;width:100%;height:100%;overflow:hidden;background-color:#0B132B;" class="overflow-hidden overscroll-none bg-[#0B132B] text-white antialiased selection:bg-sky-500/20">
     <!-- Instant zero-white-flash boot splash (seamlessly handed off to React WelcomeSplash on mount) -->
-    <div id="sanvi-boot-splash" style="position:fixed;top:0;right:0;bottom:0;left:0;width:100vw;height:100vh;height:100dvh;z-index:10060;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;background:radial-gradient(circle at top, #162447 0%, #0B132B 70%, #060B19 100%);color:#ffffff;font-family:'Plus Jakarta Sans','Noto Sans Devanagari',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;overflow:hidden;">
+    <div id="sanvi-boot-splash" style="position:fixed;top:0;right:0;bottom:0;left:0;width:100%;height:100%;z-index:10060;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;background:radial-gradient(circle at top, #162447 0%, #0B132B 70%, #060B19 100%);color:#ffffff;font-family:'Plus Jakarta Sans','Noto Sans Devanagari',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;overflow:hidden;">
       <div style="width:clamp(88px,13vmin,145px);height:clamp(88px,13vmin,145px);border-radius:24px;box-shadow:0 0 35px rgba(56,189,248,0.35);border:1.5px solid rgba(56,189,248,0.35);background:#0B132B;overflow:hidden;display:flex;align-items:center;justify-content:center;margin-bottom:clamp(14px,2.4vmin,24px);">
         <img src="/logo.png" alt="SanviBoard" style="width:100%;height:100%;object-fit:cover;" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='/icon.png';}else{this.style.display='none';}" />
       </div>
@@ -33,6 +33,14 @@
     <div id="root"></div>
     <script>
       (function () {
+        try {
+          var syncAppSize = function () {
+            document.documentElement.style.setProperty('--app-width', window.innerWidth + 'px');
+            document.documentElement.style.setProperty('--app-height', window.innerHeight + 'px');
+          };
+          syncAppSize();
+          window.addEventListener('resize', syncAppSize);
+        } catch (_) {}
         var shown = false;
         function showErrorBanner(title, detail) {
           if (shown) return;

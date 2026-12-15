@@ -256,6 +256,13 @@ export function drawSmoothStroke(
       }
       ctx.stroke();
     }
+    if (stroke.tool === 'pencil') {
+      ctx.globalAlpha = 0.34;
+      ctx.lineWidth = Math.max(0.75, stroke.size * 0.55);
+      ctx.setLineDash([Math.max(1.5, stroke.size * 0.8), Math.max(0.8, stroke.size * 0.32)]);
+      tracePath(0.45, 0.35);
+      ctx.setLineDash([]);
+    }
   } else if (stroke.tool === 'pencil') {
     // Graphite/chalk texture: soft base + fine grainy core pass
     tracePath(0, 0);

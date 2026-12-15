@@ -234,8 +234,9 @@ export const InteractiveMindMap: React.FC<InteractiveMindMapProps> = ({
 
   return (
     <div
+      style={compact ? undefined : { height: 'calc(var(--app-height, 100vh) * 0.52)' }}
       className={`relative flex w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50 ${
-        compact ? 'h-[420px]' : 'h-[52dvh] min-h-[360px]'
+        compact ? 'h-[420px]' : 'min-h-[360px]'
       }`}
     >
       {/* Top Floating Mind Map Controls */}

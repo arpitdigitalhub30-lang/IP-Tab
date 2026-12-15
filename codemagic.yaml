@@ -30,28 +30,37 @@ workflows:
           manifest = "android/app/src/main/AndroidManifest.xml"
           if os.path.exists(manifest):
               txt = open(manifest).read()
-              screens = "<supports-screens android:smallScreens=\"true\" android:normalScreens=\"true\" android:largeScreens=\"true\" android:xlargeScreens=\"true\" android:anyDensity=\"true\" />\n    <application"
               if "<supports-screens" not in txt:
+                  screens = "<supports-screens android:smallScreens=\"true\" android:normalScreens=\"true\" android:largeScreens=\"true\" android:xlargeScreens=\"true\" android:anyDensity=\"true\" />\n    <application"
                   txt = txt.replace("<application", screens, 1)
               if "android:resizeableActivity" not in txt:
                   txt = txt.replace("<application", "<application android:resizeableActivity=\"true\"", 1)
+              if "android.max_aspect" not in txt:
+                  txt = txt.replace("</application>", "    <meta-data android:name=\"android.max_aspect\" android:value=\"3.0\" />\n    </application>", 1)
               open(manifest, "w").write(txt)
 
           styles = "android/app/src/main/res/values/styles.xml"
           if os.path.exists(styles):
               st = open(styles).read()
               if "android:windowFullscreen" not in st:
-                  st = st.replace("</style>", "    <item name=\"android:windowFullscreen\">true</item>\n    <item name=\"android:windowLayoutInDisplayCutoutMode\">shortEdges</item>\n    </style>")
+                  st = st.replace("</style>", "    <item name=\"android:windowFullscreen\">true</item>\n    <item name=\"android:fitsSystemWindows\">false</item>\n    <item name=\"android:windowLayoutInDisplayCutoutMode\">shortEdges</item>\n    </style>")
               open(styles, "w").write(st)
 
           for ma in glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True):
               code = open(ma).read()
-              if "SYSTEM_UI_FLAG_IMMERSIVE_STICKY" not in code:
+              if "applyImmersiveFullscreen" not in code:
                   hook = """
-              @Override
-              public void onWindowFocusChanged(boolean hasFocus) {
-                  super.onWindowFocusChanged(hasFocus);
-                  if (hasFocus) {
+              private void applyImmersiveFullscreen() {
+                  getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                  getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+                  if (android.os.Build.VERSION.SDK_INT >= 30) {
+                      getWindow().setDecorFitsSystemWindows(false);
+                      android.view.WindowInsetsController controller = getWindow().getInsetsController();
+                      if (controller != null) {
+                          controller.hide(android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.navigationBars());
+                          controller.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                      }
+                  } else {
                       getWindow().getDecorView().setSystemUiVisibility(
                           android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                           | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -60,6 +69,20 @@ workflows:
                           | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                           | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
                       );
+                  }
+              }
+
+              @Override
+              public void onCreate(android.os.Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  applyImmersiveFullscreen();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) {
+                      applyImmersiveFullscreen();
                   }
               }
           }"""
