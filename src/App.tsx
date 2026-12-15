@@ -1427,7 +1427,7 @@ export default function App() {
       onDragOver={handleWorkspaceDragOver}
       onDragLeave={handleWorkspaceDragLeave}
       onDrop={handleWorkspaceDrop}
-      className="relative flex h-full w-screen flex-col overflow-hidden bg-[#0B132B] select-none"
+      className="sanvi-fullscreen-shell flex flex-col overflow-hidden bg-[#0B132B] select-none"
     >
       {/* Hidden Global File Import Input */}
       <input

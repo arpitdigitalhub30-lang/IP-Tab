@@ -9,7 +9,6 @@ import {
   FileText,
   GitBranch,
   HelpCircle,
-  KeyRound,
   Layers,
   Link2,
   ListChecks,
@@ -29,15 +28,9 @@ import type {
 import {
   analyzeStudyMaterial,
   formatFileSize,
-  getEnvGeminiApiKey,
-  getStoredFallbackApiKey,
-  MISSING_API_KEY_MESSAGE,
-  MissingApiKeyError,
   prepareFileForAiStudy,
   prepareTextForAiStudy,
   prepareYouTubeForAiStudy,
-  resolveClientGeminiApiKey,
-  setStoredFallbackApiKey,
 } from '../utils/aiStudyClient';
 import {
   exportStudyResultAsPDF,
@@ -148,25 +141,10 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
   const [mindMapCollapsedIds, setMindMapCollapsedIds] = useState<Set<string>>(() => new Set());
   const [showAllMcqAnswers, setShowAllMcqAnswers] = useState<boolean>(false);
 
-  // Direct Client-Side Gemini API Key Settings (localStorage first, env fallback)
-  const apiKeyInputRef = useRef<HTMLInputElement>(null);
-  const [showApiKeySettings, setShowApiKeySettings] = useState<boolean>(false);
-  const [fallbackKeyInput, setFallbackKeyInput] = useState<string>(() =>
-    getStoredFallbackApiKey()
-  );
-  const envKeyAvailable = Boolean(getEnvGeminiApiKey());
-
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
-    setFallbackKeyInput(getStoredFallbackApiKey());
   }, [open]);
-
-  useEffect(() => {
-    if (showApiKeySettings) {
-      window.setTimeout(() => apiKeyInputRef.current?.focus(), 40);
-    }
-  }, [showApiKeySettings]);
 
   if (!open) return null;
 
@@ -237,13 +215,6 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
       return;
     }
 
-    // Do not make a failing request if neither localStorage nor env API key is set
-    if (!resolveClientGeminiApiKey()) {
-      setShowApiKeySettings(true);
-      setErrorMsg(MISSING_API_KEY_MESSAGE);
-      return;
-    }
-
     setIsGenerating(true);
     setErrorMsg(null);
     try {
@@ -258,21 +229,11 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
       setShowAllMcqAnswers(false);
       setStep('result');
     } catch (err) {
-      if (err instanceof MissingApiKeyError) {
-        setShowApiKeySettings(true);
-        setErrorMsg(MISSING_API_KEY_MESSAGE);
-      } else {
-        const message =
-          err instanceof Error && err.message
-            ? err.message
-            : 'Failed to generate study material. Please try again.';
-        setErrorMsg(message);
-        if (
-          /api[_\s]?key|permission[_\s]?denied|unauthenticated|401|403/i.test(message)
-        ) {
-          setShowApiKeySettings(true);
-        }
-      }
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to generate study material. Please try again.'
+      );
     } finally {
       setIsGenerating(false);
     }
@@ -310,18 +271,6 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
       includeMcqAnswers: true,
     });
     onToast('Saved PDF for students');
-  };
-
-  const handleSaveFallbackKey = (e: React.FormEvent) => {
-    e.preventDefault();
-    setStoredFallbackApiKey(fallbackKeyInput);
-    setShowApiKeySettings(false);
-    if (fallbackKeyInput.trim()) {
-      setErrorMsg(null);
-      onToast('Gemini API key saved — tap Generate to analyze');
-    } else {
-      onToast('Saved API key cleared');
-    }
   };
 
   const resetToSourcePicker = () => {
@@ -396,20 +345,6 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {/* Optional Fallback API Key Settings button (for standalone Android APK & Windows .exe) */}
-            <button
-              type="button"
-              onClick={() => setShowApiKeySettings((s) => !s)}
-              title="Optional API Key Settings (fallback for standalone Android APK / Windows .exe)"
-              aria-label="API Key Settings"
-              className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
-                showApiKeySettings
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              <KeyRound className="h-4 w-4" />
-            </button>
             <button
               type="button"
               onClick={onClose}
@@ -420,61 +355,6 @@ export const StudyImportModal: React.FC<StudyImportModalProps> = ({
             </button>
           </div>
         </div>
-
-        {/* Direct Gemini API Key Settings Panel */}
-        {showApiKeySettings && (
-          <form
-            onSubmit={handleSaveFallbackKey}
-            className="shrink-0 border-b border-slate-200 bg-slate-50 px-5 py-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-slate-800">
-                Google AI Studio Gemini API Key
-              </div>
-              <span className="text-[11px] text-slate-500">
-                {fallbackKeyInput.trim()
-                  ? 'Saved in this device'
-                  : envKeyAvailable
-                  ? 'Built-in environment key ready'
-                  : 'Required to analyze videos & files'}
-              </span>
-            </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-              {MISSING_API_KEY_MESSAGE} Saved locally on your device so SanviBoard calls Gemini
-              directly on Android APK, Windows, and Web.
-            </p>
-            <div className="mt-2.5 flex items-center gap-2">
-              <input
-                ref={apiKeyInputRef}
-                type="password"
-                value={fallbackKeyInput}
-                onChange={(e) => setFallbackKeyInput(e.target.value)}
-                placeholder="Paste Google AI Studio API key (AIza...)"
-                autoComplete="off"
-                className="h-9 min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-600 focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="h-9 shrink-0 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
-              >
-                Save Key
-              </button>
-              {fallbackKeyInput && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFallbackKeyInput('');
-                    setStoredFallbackApiKey('');
-                    onToast('Saved API key cleared');
-                  }}
-                  className="h-9 shrink-0 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-100 whitespace-nowrap"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-          </form>
-        )}
 
         {/* Error Alert Banner */}
         {errorMsg && (

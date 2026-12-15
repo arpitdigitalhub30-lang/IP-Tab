@@ -30,6 +30,7 @@ const ALLOWED_YOUTUBE_HOSTS = new Set([
   'youtube.com',
   'www.youtube.com',
   'm.youtube.com',
+  'music.youtube.com',
   'youtu.be',
   'www.youtu.be',
   'youtube-nocookie.com',
@@ -59,10 +60,28 @@ function validateCanonicalYouTubeUrl(rawUrl: string): string {
       }
     }
   }
+  videoId = videoId.trim().slice(0, 11);
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
     throw new Error('Could not find a valid 11-character YouTube video ID.');
   }
   return `https://www.youtube.com/watch?v=${videoId}`;
+}
+
+async function fetchYouTubeTitleBestEffort(canonicalUrl: string): Promise<string> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const resp = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (!resp.ok) return '';
+    const data = (await resp.json()) as { title?: string };
+    return typeof data.title === 'string' ? data.title.trim() : '';
+  } catch {
+    return '';
+  }
 }
 
 function getGeminiClient(): GoogleGenAI {
@@ -164,7 +183,10 @@ async function startServer() {
               responseMimeType: 'application/json',
             },
           });
-          responseText = response.text ?? '';
+          responseText = (response.text ?? '').trim();
+          if (!responseText) {
+            throw new Error('Empty response from direct YouTube analysis.');
+          }
         } catch (ytErr) {
           const ytMsg = ytErr instanceof Error ? ytErr.message : String(ytErr);
           if (
@@ -176,15 +198,17 @@ async function startServer() {
           ) {
             throw ytErr;
           }
-          // Fallback path: Search-grounded analysis for YouTube URLs that cannot be directly ingested
+          // Fallback path: Search-grounded analysis for restricted/unlisted YouTube URLs
+          const videoTitle = await fetchYouTubeTitleBestEffort(canonicalUrl);
+          const titleLine = videoTitle ? `\nVideo Title: "${videoTitle}"` : '';
           const groundedResponse = await ai.models.generateContent({
             model,
-            contents: `Analyze this YouTube educational video: ${canonicalUrl}\n\n${prompt}\n\nRespond ONLY with raw valid JSON (no markdown commentary).`,
+            contents: `Analyze this YouTube educational video using Google Search context:\nYouTube URL: ${canonicalUrl}${titleLine}\n\n${prompt}\n\nRespond ONLY with raw valid JSON (no markdown code fences).`,
             config: {
               tools: [{ googleSearch: {} }],
             },
           });
-          responseText = groundedResponse.text ?? '';
+          responseText = (groundedResponse.text ?? '').trim();
         }
       } else {
         const parts: Array<
@@ -246,15 +270,22 @@ async function startServer() {
     } catch (err) {
       let rawMessage =
         err instanceof Error ? err.message : 'Failed to analyze study material.';
-      try {
-        const parsedErr = JSON.parse(rawMessage) as {
-          error?: { message?: string; status?: string };
-        };
-        if (parsedErr?.error?.message) {
-          rawMessage = parsedErr.error.message;
+      const firstBrace = rawMessage.indexOf('{');
+      const lastBrace = rawMessage.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        try {
+          const parsedErr = JSON.parse(rawMessage.slice(firstBrace, lastBrace + 1)) as {
+            error?: { message?: string; status?: string };
+            message?: string;
+          };
+          if (parsedErr?.error?.message) {
+            rawMessage = parsedErr.error.message;
+          } else if (parsedErr?.message) {
+            rawMessage = parsedErr.message;
+          }
+        } catch {
+          // rawMessage is already plain text
         }
-      } catch {
-        // rawMessage is already plain text
       }
 
       if (

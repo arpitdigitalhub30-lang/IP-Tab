@@ -357,20 +357,35 @@ export const WhiteboardCanvas = forwardRef<WhiteboardCanvasHandle, WhiteboardCan
       return () => el.removeEventListener('wheel', handleWheel);
     }, [applyView]);
 
-    // Observe container resize accurately (handles split-screen divider drags & mobile rotation!)
+    // Observe container resize accurately (handles split-screen divider drags, mobile rotation, TV/panel resolution & fullscreen switches!)
     useEffect(() => {
       const el = containerRef.current;
       if (!el) return;
+      let rafId = 0;
       const updateSize = () => {
         const rect = el.getBoundingClientRect();
         const w = Math.max(1, Math.round(rect.width));
         const h = Math.max(1, Math.round(rect.height));
         setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
       };
+      const scheduleUpdate = () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(updateSize);
+      };
       updateSize();
       const ro = new ResizeObserver(updateSize);
       ro.observe(el);
-      return () => ro.disconnect();
+      window.addEventListener('resize', scheduleUpdate);
+      window.addEventListener('orientationchange', scheduleUpdate);
+      const vv = window.visualViewport;
+      vv?.addEventListener('resize', scheduleUpdate);
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        ro.disconnect();
+        window.removeEventListener('resize', scheduleUpdate);
+        window.removeEventListener('orientationchange', scheduleUpdate);
+        vv?.removeEventListener('resize', scheduleUpdate);
+      };
     }, []);
 
     // Preload any new ImageItem sources
